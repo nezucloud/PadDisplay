@@ -40,6 +40,10 @@ namespace pd
         void AddStatusLines(HMENU menu, const Settings &settings, const TrayMenuState &state)
         {
             AddGrayed(menu, L"PadDisplay " PD_VERSION_W L" by Nezucloud");
+            if (state.updating)
+                AddGrayed(menu, L"Updating PadDisplay…");
+            else if (!state.newerVersion.empty())
+                AppendMenuW(menu, MF_STRING | MF_DEFAULT, ID_UPDATE, (L"Update to PadDisplay " + state.newerVersion + L"…").c_str());
             AddGrayed(menu, state.status.c_str());
             AddGrayed(menu, (L"PIN: " + std::to_wstring(settings.pin)).c_str());
             // The tablet remembers this the first time it connects over Wi-Fi and refuses the PC if it ever changes.
@@ -177,10 +181,19 @@ namespace pd
             AddGrayed(menu, L"(changes apply on next connection)");
         }
 
-        void AddHostItems(HMENU menu, const Settings &settings, bool autostart)
+        void AddUpdateItems(HMENU menu, const Settings &settings, const TrayMenuState &state)
+        {
+            AddCheck(menu, ID_CHECK_UPDATES, settings.checkForUpdates, L"Check for updates automatically");
+            if (state.checkingForUpdates)
+                AddGrayed(menu, L"Checking for updates…");
+            else
+                AddItem(menu, ID_CHECK_UPDATES_NOW, L"Check for updates now");
+        }
+
+        void AddHostItems(HMENU menu, const Settings &settings, const TrayMenuState &state)
         {
             const bool elevated = HostIsElevated();
-            AddCheck(menu, ID_AUTOSTART, autostart, L"Start with Windows");
+            AddCheck(menu, ID_AUTOSTART, state.autostart, L"Start with Windows");
             AddCheck(menu, ID_ADMIN, elevated, L"Run as administrator (touch and keys reach Task Manager)");
             // Only works elevated (it writes a machine policy and must inject into the elevated prompt), so only offer it then.
             if (elevated)
@@ -189,6 +202,7 @@ namespace pd
                 AddCheck(menu, ID_LOCK_SCREEN, settings.lockScreenControl, L"Let the tablet see and sign in to the lock screen (types your password)");
                 AddCheck(menu, ID_PRESIGNIN, LogonServiceInstalled(), L"Reach the sign-in screen before anyone signs in (installs a service, Wi-Fi only)");
             }
+            AddUpdateItems(menu, settings, state);
             AddItem(menu, ID_OPEN_LOG, L"Open log");
             AddItem(menu, ID_OPEN_FOLDER, L"Open settings folder");
             AddItem(menu, ID_EXIT, L"Exit");
@@ -207,7 +221,7 @@ namespace pd
         AddSeparator(menu);
         AddStreamItems(menu, settings);
         AddSeparator(menu);
-        AddHostItems(menu, settings, state.autostart);
+        AddHostItems(menu, settings, state);
 
         POINT pt;
         GetCursorPos(&pt);
@@ -236,6 +250,9 @@ namespace pd
             return;
         case ID_LOCK_SCREEN:
             settings.lockScreenControl = !settings.lockScreenControl;
+            return;
+        case ID_CHECK_UPDATES:
+            settings.checkForUpdates = !settings.checkForUpdates;
             return;
         case ID_CURSOR:
             settings.drawCursor = !settings.drawCursor;

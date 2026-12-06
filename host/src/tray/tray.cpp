@@ -17,9 +17,12 @@
 #include "secure/service.h"
 #include "session/server.h"
 #include "traymenu.h"
+#include "update_prompt.h"
 
 #include <wtsapi32.h>
+#include <algorithm>
 #include <cstdint>
+#include <ctime>
 #include <thread>
 
 namespace pd
@@ -32,9 +35,21 @@ namespace pd
         constexpr UINT WM_DRIVER_DONE = WM_APP + 3; // wParam = success
         constexpr UINT WM_MIC_SETUP = WM_APP + 4;   // wParam 1 = ask now (the user ticked the option), 0 = the tablet asked: a balloon first
         constexpr UINT WM_GPU_RESTART = WM_APP + 5; // the tablet has left and the GPU choice is waiting to be applied
+        constexpr UINT WM_UPDATE_CHECKED = WM_APP + 6;
+        constexpr UINT WM_UPDATE_NOT_INSTALLED = WM_APP + 7;
 
         constexpr wchar_t kWindowClass[] = L"PadDisplayTray";
         constexpr ULONGLONG kMicBalloonGapMs = 60000; // the tablet asks on every connection: do not nag
+
+        // One check a day, and the first no sooner than 30 s after start: start-up stays as fast as it was, and right after sign-in
+        // the network may still be coming up. A failed automatic check tries again after an hour (an offline laptop: one wakeup
+        // an hour) instead of a day later.
+        constexpr UINT_PTR kUpdateTimer = 1;
+        constexpr int64_t kUpdateIntervalSeconds = 24 * 60 * 60;
+        constexpr int64_t kFirstUpdateCheckSeconds = 30;
+        constexpr UINT kUpdateRetryMs = 60 * 60 * 1000;
+
+        uint32_t UnixNow() { return uint32_t(_time64(nullptr)); }
 
         // Only one tray exists, and the window procedure and OnMicSetupNeeded have no other way to it.
         Tray *g_tray = nullptr;
@@ -137,6 +152,8 @@ namespace pd
         adb_.Start(settings_.adbPath);
         CreateTrayWindow(instance);
         AddIcon();
+        updates_ = std::make_unique<UpdateWorker>(hwnd_, WM_UPDATE_CHECKED, WM_UPDATE_NOT_INSTALLED);
+        ScheduleUpdateCheck(hwnd_);
         LOGI("PadDisplay %s by Nezucloud started. PIN %u", PD_VERSION_STR, settings_.pin);
         LOGI("game controller driver (ViGEmBus): %ls", VddStateText(QueryVigem()));
         LOGI("running %s administrator rights", HostIsElevated() ? "with" : "without");
@@ -225,6 +242,8 @@ namespace pd
 
     void Tray::Cleanup()
     {
+        if (updates_)
+            updates_->Stop(); // never waits: a check or download in flight ends with the process
         adb_.Stop();
         beacon_.Stop();
         // Restarting (another PadDisplay takes over, or one starts after an install): the tablet reconnects to it by itself.
@@ -276,9 +295,15 @@ namespace pd
     // What a click on the balloon does depends on what it talks about, and session errors arrive here as plain text.
     void Tray::Balloon(const std::wstring &title, const std::wstring &text, DWORD icon)
     {
-        balloonTopic_ = text.find(L"set up the tablet's microphone") != std::wstring::npos ? BalloonTopic::Mic
-                        : text.find(L"ViGEmBus") != std::wstring::npos                     ? BalloonTopic::Gamepad
-                                                                                           : BalloonTopic::Other;
+        Balloon(title, text, icon,
+                text.find(L"set up the tablet's microphone") != std::wstring::npos ? BalloonTopic::Mic
+                : text.find(L"ViGEmBus") != std::wstring::npos                     ? BalloonTopic::Gamepad
+                                                                                   : BalloonTopic::Other);
+    }
+
+    void Tray::Balloon(const std::wstring &title, const std::wstring &text, DWORD icon, BalloonTopic topic)
+    {
+        balloonTopic_ = topic;
         NOTIFYICONDATAW n = icon_;
         n.uFlags = NIF_INFO;
         n.dwInfoFlags = icon;
@@ -315,6 +340,19 @@ namespace pd
             return 0;
         case WM_COMMAND:
             OnCommand(hwnd, LOWORD(wp));
+            return 0;
+        case WM_TIMER:
+            if (wp == kUpdateTimer)
+            {
+                KillTimer(hwnd, kUpdateTimer); // armed again when the check is over
+                updates_->Check(false);
+            }
+            return 0;
+        case WM_UPDATE_CHECKED:
+            OnUpdateChecked(hwnd, UpdateCheck(wp), lp != 0);
+            return 0;
+        case WM_UPDATE_NOT_INSTALLED:
+            OnUpdateNotInstalled(wp != 0, DWORD(lp));
             return 0;
         case WM_WTSSESSION_CHANGE:
             if (wp == WTS_SESSION_LOCK)
@@ -355,10 +393,20 @@ namespace pd
 
     void Tray::OnBalloonClicked()
     {
-        if (balloonTopic_ == BalloonTopic::Mic)
+        switch (balloonTopic_)
         {
+        case BalloonTopic::Mic:
             PromptInstallCable();
             return;
+        case BalloonTopic::Update:
+            OfferUpdate(hwnd_);
+            return;
+        case BalloonTopic::UpdateFailed:
+            if (const auto release = updates_->NewerRelease())
+                OpenReleasePage(*release);
+            return;
+        default:
+            break;
         }
         const VddState vigem = balloonTopic_ == BalloonTopic::Gamepad ? QueryVigem() : VddState::Ready;
         if (QueryVdd() != VddState::Ready)
@@ -413,6 +461,10 @@ namespace pd
         state.setupIncomplete = setupIncomplete_;
         state.micNeedsRepair = micDriver_.NeedsRepair();
         state.autostart = AutostartEnabled(settings_);
+        if (const auto release = updates_->NewerRelease())
+            state.newerVersion = VersionText(release->version);
+        state.checkingForUpdates = updates_->Checking();
+        state.updating = updates_->Installing();
         ShowTrayMenu(hwnd, settings_, state);
     }
 
@@ -455,6 +507,12 @@ namespace pd
         case ID_SETUP_CABLE:
             PromptInstallCable();
             return;
+        case ID_UPDATE:
+            OfferUpdate(hwnd);
+            return;
+        case ID_CHECK_UPDATES_NOW:
+            updates_->Check(true);
+            return;
         case ID_PRESIGNIN:
             TogglePreSignInAccess();
             break;
@@ -465,6 +523,8 @@ namespace pd
         ApplySettings();
         if (IsGpuChoice(id))
             ApplyGpuChoice(hwnd);
+        if (id == ID_CHECK_UPDATES)
+            ScheduleUpdateCheck(hwnd);
         if (id == ID_ACCEPT_MIC)
             std::thread([this]
                         { micDriver_.Apply(true); })
@@ -665,8 +725,9 @@ namespace pd
         const VddState vdd = QueryVdd();
         if (!succeeded || vdd != VddState::Ready)
         {
+            const std::wstring advice = vdd == VddState::Problem ? VddProblemAdvice() : L"";
             Balloon(L"Virtual monitor driver not installed",
-                    std::wstring(L"The driver is ") + VddStateText(vdd) + L". See the log (tray menu → Open log).", NIIF_WARNING);
+                    advice.empty() ? std::wstring(L"The driver is ") + VddStateText(vdd) + L". See the log (tray menu → Open log)." : advice, NIIF_WARNING);
             return;
         }
         SetVddFailed(false); // fixed: the tray goes back to its usual items
@@ -686,6 +747,87 @@ namespace pd
                         { SetVirtualMonitorEnabled(false, 5000); })
                 .detach();
         }
+    }
+
+    // A day after the last check, counted in wall-clock time so a restart or a night asleep does not start the day again.
+    // One timer and no thread in between: the idle cost is one wakeup a day.
+    void Tray::ScheduleUpdateCheck(HWND hwnd)
+    {
+        if (!settings_.checkForUpdates)
+        {
+            KillTimer(hwnd, kUpdateTimer);
+            return;
+        }
+        const int64_t sinceLast = int64_t(UnixNow()) - settings_.lastUpdateCheck; // negative when the clock was set back
+        const int64_t wait = std::clamp(kUpdateIntervalSeconds - sinceLast, kFirstUpdateCheckSeconds, kUpdateIntervalSeconds);
+        SetTimer(hwnd, kUpdateTimer, UINT(wait * 1000), nullptr);
+    }
+
+    void Tray::OnUpdateChecked(HWND hwnd, UpdateCheck result, bool userAsked)
+    {
+        if (result == UpdateCheck::Failed)
+        {
+            LOGI("update check failed: %ls", updates_->LastError().c_str());
+            if (userAsked)
+                Balloon(L"Could not check for updates", updates_->LastError() + L".", NIIF_WARNING);
+            // Also after a check the user asked for: the daily one may have been due meanwhile, and was dropped for this one.
+            if (settings_.checkForUpdates)
+                SetTimer(hwnd, kUpdateTimer, kUpdateRetryMs, nullptr);
+            return;
+        }
+        settings_.lastUpdateCheck = UnixNow();
+        settings_.Save();
+        ScheduleUpdateCheck(hwnd);
+        const auto release = updates_->NewerRelease();
+        if (result == UpdateCheck::Current || !release)
+        {
+            LOGI("update check: this is the newest version");
+            if (userAsked)
+                Balloon(L"PadDisplay is up to date", L"This is the newest version, " + VersionText(CurrentVersion()) + L".");
+            return;
+        }
+        LOGI("update check: PadDisplay %ls is available (%ls)", VersionText(release->version).c_str(), release->pageUrl.c_str());
+        if (userAsked)
+            OfferUpdate(hwnd);
+        else if (release->tag != settings_.skippedVersion)
+            Balloon(L"PadDisplay " + VersionText(release->version) + L" is available", L"Click here to update.", NIIF_INFO, BalloonTopic::Update);
+    }
+
+    void Tray::OfferUpdate(HWND hwnd)
+    {
+        const auto release = updates_->NewerRelease();
+        if (!release || updates_->Installing())
+            return;
+        SetForegroundWindow(hwnd);
+        switch (AskToUpdate(hwnd, *release, TabletConnected()))
+        {
+        case UpdateChoice::Install:
+            if (!release->CanInstall())
+            {
+                OpenReleasePage(*release);
+                return;
+            }
+            LOGI("update: downloading PadDisplay %ls", VersionText(release->version).c_str());
+            updates_->Install();
+            Balloon(L"Updating PadDisplay", L"Downloading " + VersionText(release->version) + L". The update starts by itself" + AdministratorPromptNote() + L".");
+            return;
+        case UpdateChoice::Skip:
+            settings_.skippedVersion = release->tag;
+            settings_.Save();
+            return;
+        case UpdateChoice::Later:
+            return;
+        }
+    }
+
+    // Still running after an update was started: it never began (the download or the Setup's start failed), or the Setup ended
+    // without installing (its UAC prompt was cancelled, or it failed).
+    void Tray::OnUpdateNotInstalled(bool setupRan, DWORD setupExitCode)
+    {
+        const std::wstring why = setupRan ? L"The Setup ended with code " + std::to_wstring(setupExitCode) + L" (cancelled, or see its log in %TEMP%)."
+                                          : updates_->LastError() + L".";
+        LOGI("update: not installed: %ls", why.c_str());
+        Balloon(L"PadDisplay was not updated", why + L" Click here to open the release page.", NIIF_WARNING, BalloonTopic::UpdateFailed);
     }
 
 } // namespace pd

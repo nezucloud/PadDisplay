@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(PadDisplayHost VERSION 0.4.2 LANGUAGES CXX RC)
+project(PadDisplayHost VERSION 0.4.3 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,17 +8,20 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_executable(PadDisplay WIN32
     src/main.cpp
     src/exepath.cpp
+    src/windowsbuild.cpp
     src/tray/tray.cpp
     src/tray/traymenu.cpp
     src/tray/autostart.cpp
     src/tray/instance.cpp
     src/tray/gpu_preference.cpp
     src/tray/micdriver.cpp
+    src/tray/update_prompt.cpp
     src/log.cpp
     src/realtime.cpp
     src/text.cpp
     src/crashdump.cpp
     src/settings.cpp
+    src/sha256.cpp
     src/display/display.cpp
     src/display/realscreens.cpp
     src/display/securedesktop.cpp
@@ -60,6 +63,10 @@ add_executable(PadDisplay WIN32
     src/camera/vcam.cpp
     src/secure/uacrelay.cpp
     src/secure/service.cpp
+    src/update/release_feed.cpp
+    src/update/update_worker.cpp
+    src/update/updater.cpp
+    src/update/web.cpp
     src/app.rc
 )
 
@@ -80,7 +87,7 @@ target_compile_definitions(PadDisplay PRIVATE
 target_compile_options(PadDisplay PRIVATE /W4 /permissive- /utf-8 /wd4100 /wd4201)
 target_link_libraries(PadDisplay PRIVATE
     ViGEmClient d3d11 dxgi d3dcompiler ws2_32 iphlpapi shell32 user32 gdi32 advapi32
-    mfplat mfuuid mf mfreadwrite qwave setupapi newdev cfgmgr32 avrt winmm windowsapp ole32 secur32 crypt32 ncrypt bcrypt wmcodecdspuuid wintrust taskschd oleaut32 wtsapi32 userenv dbghelp
+    mfplat mfuuid mf mfreadwrite qwave setupapi newdev cfgmgr32 avrt winmm windowsapp ole32 secur32 crypt32 ncrypt bcrypt wmcodecdspuuid wintrust taskschd oleaut32 wtsapi32 userenv dbghelp winhttp comctl32
     ${CMAKE_SOURCE_DIR}/third_party/nvapi/amd64/nvapi64.lib)
 
 # The virtual monitor driver package ships next to the exe (driver\vdd).
@@ -115,7 +122,9 @@ target_link_libraries(cursorshape_test PRIVATE d3dcompiler)
 add_executable(parameter_sets_test EXCLUDE_FROM_ALL tests/parameter_sets_test.cpp src/session/parameter_sets.cpp)
 add_executable(camframe_test EXCLUDE_FROM_ALL tests/camframe_test.cpp camera/frame_reader.cpp)
 target_include_directories(camframe_test PRIVATE camera)
-set(UNIT_TESTS audiomix_test jitterbuffer_test cammailbox_test settings_test gpu_select_test realtime_test childprocess_test cursorshape_test parameter_sets_test camframe_test)
+add_executable(update_test EXCLUDE_FROM_ALL tests/update_test.cpp src/update/release_feed.cpp src/sha256.cpp)
+target_link_libraries(update_test PRIVATE windowsapp bcrypt)
+set(UNIT_TESTS audiomix_test jitterbuffer_test cammailbox_test settings_test gpu_select_test realtime_test childprocess_test cursorshape_test parameter_sets_test camframe_test update_test)
 foreach(test ${UNIT_TESTS})
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

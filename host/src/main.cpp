@@ -11,6 +11,9 @@
 //                                  (elevated) one step each, for the installer and the uninstaller: see kSetupCommands
 //   PadDisplay.exe --dump out.h265 [--seconds 10] [--codec h264|hevc] [--size 2560x1600]
 //                                  capture+encode the virtual display to a raw stream file (no tablet needed)
+//   PadDisplay.exe --update-test [feed-url] [--download | --install]
+//                                  ask GitHub (or a test feed) for the newest release and print what the update check sees;
+//                                  --download also downloads and verifies its Setup, --install then starts it
 #include "commandline.h"
 #include "crashdump.h"
 #include "display/display.h"
@@ -29,6 +32,7 @@
 #include "tray/gpu_preference.h"
 #include "tray/instance.h"
 #include "tray/tray.h"
+#include "update/updater.h"
 
 #include <windows.h>
 #include <mfapi.h>
@@ -118,6 +122,13 @@ namespace
         return size > 0 ? 0 : 1;
     }
 
+    UpdateTestStep LastUpdateTestStep(const CommandLine &args)
+    {
+        if (args.Has(L"--install"))
+            return UpdateTestStep::Install;
+        return args.Has(L"--download") ? UpdateTestStep::Download : UpdateTestStep::Check;
+    }
+
     void RecoverFromCrash()
     {
         // A crash while a tablet was the PC's only screen leaves the real screens off: bring them back.
@@ -177,7 +188,7 @@ namespace
             SwitchMonitorOffUntilATabletConnects();
         const VddState driver = QueryVdd();
         if (!haveVd && !(idleOff && driver == VddState::Disabled))
-            LOGI("warning: no virtual display found (driver %ls)", VddStateText(driver));
+            LOGI("warning: no virtual display found (driver %ls)", VddStateWithAdvice(driver).c_str());
         return {false, driver};
     }
 
@@ -228,8 +239,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         return role->run();
     const wchar_t *dumpPath = args.ValueOf(L"--dump");
     const bool list = args.Has(L"--list");
+    const bool updateTest = args.Has(L"--update-test");
     const SetupCommand *setup = FindSetupCommand(args);
-    const bool tray = !setup && !dumpPath && !list;
+    const bool tray = !setup && !dumpPath && !list && !updateTest;
 
     // Before LogInit: a second copy must not write into the running one's log.
     if (tray && !g_single.Acquire())
@@ -239,12 +251,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
 
     // The tray host appends: its log then also holds the run before (a crash, the restart for administrator rights).
-    LogInit(AppDataDir() + LogFileName(setup != nullptr, dumpPath || list), args.Has(L"--console") || list || dumpPath, tray || (setup && args.Has(L"--append-log")));
+    const bool cli = dumpPath || list || updateTest;
+    LogInit(AppDataDir() + LogFileName(setup != nullptr, cli), args.Has(L"--console") || cli, tray || (setup && args.Has(L"--append-log")));
     if (tray)
         InstallCrashHandler(AppDataDir());
     g_settings.Load();
     if (setup)
         return setup->run(g_settings);
+    if (updateTest)
+        return RunUpdateTest(args.ValueOf(L"--update-test"), LastUpdateTestStep(args));
     if (g_single.Held() && g_settings.runAsAdmin && !HostIsElevated() && RestartWithAdminRights(g_single))
         return 0;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);

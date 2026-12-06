@@ -1,7 +1,6 @@
 @echo off
-rem Builds the two downloads of a release into host\dist\:
-rem   PadDisplay-Setup-<version>.exe      the installer (Inno Setup 6, PadDisplay.iss)
-rem   PadDisplay-<version>-portable.zip   the same files without an installer
+rem Builds the PC download of a release, host\dist\PadDisplay-Setup-<version>.exe (Inno Setup 6, PadDisplay.iss). There is no
+rem portable zip any more: PadDisplay updates itself through this installer.
 rem Needs Inno Setup 6 (https://jrsoftware.org/isinfo.php, or: winget install JRSoftware.InnoSetup).
 setlocal
 cd /d "%~dp0.."
@@ -19,9 +18,3 @@ if not defined ISCC (echo Inno Setup 6 not found. Install it: winget install JRS
 
 %ISCC% /Qp /DAppVersion=%VERSION% installer\PadDisplay.iss || exit /b 1
 echo Installer %CD%\dist\PadDisplay-Setup-%VERSION%.exe
-
-set ZIP=dist\PadDisplay-%VERSION%-portable.zip
-if exist "%ZIP%" del "%ZIP%"
-rem Windows' own tar (bsdtar) writes a zip for a .zip name. A GNU tar earlier in PATH (Git's) would write a tar file with that name.
-"%SystemRoot%\System32\tar.exe" -a -c -f "%ZIP%" -C dist PadDisplay || exit /b 1
-echo Portable %CD%\%ZIP%

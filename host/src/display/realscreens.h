@@ -37,7 +37,13 @@ namespace pd
     // "Only screen" mode: the virtual monitor becomes the PC's only active display, so the real screens
     // go dark. It is applied without saving it in Windows' display database: after a crash or a
     // restart, Windows returns to the stored setup (the real screens) by itself.
-    bool ShowOnlyOn(const std::wstring &gdiName);
+    enum class OnlyScreen
+    {
+        On,
+        NotNow, // the lock screen or a UAC prompt is up: Windows refuses every display change until it is gone
+        Failed
+    };
+    OnlyScreen ShowOnlyOn(const std::wstring &gdiName);
     // Back to the stored setup. true = the real screens are on (then RestoreRealScreens). false = none
     // came back, usually because a security prompt (UAC) is up: it keeps trying in the background and
     // puts the real screens back itself once they are on.

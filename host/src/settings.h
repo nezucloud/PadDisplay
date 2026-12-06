@@ -52,6 +52,9 @@ namespace pd
         bool preSignInAccess = false;          // a LocalSystem service serves the tablet before anyone signs in (at boot / after sign-out),
                                                // Wi-Fi + TLS only, so the tablet can sign in from a cold boot. Installed by --install-service.
                                                // The largest surface (always-on System listener); off by default. Security-relevant (SECURITY.md)
+        bool checkForUpdates = true;           // ask GitHub for a newer release at start and once a day (SECURITY.md: what is sent)
+        std::wstring skippedVersion;           // the release tag the user chose "Skip this version" for: no alert for it
+        uint32_t lastUpdateCheck = 0;          // unix seconds: a PC restarted often still asks GitHub at most once a day
 
         void Load();
         void Save() const;

@@ -19,6 +19,11 @@ namespace pd
 
     VddState QueryVdd(std::wstring *detail = nullptr);
     const wchar_t *VddStateText(VddState s);
+    // What to do about a virtual monitor driver that is installed but does not start, when Windows' reason is one the user
+    // can fix: one sentence, for the log, a balloon or the tablet. Empty otherwise.
+    std::wstring VddProblemAdvice();
+    // VddStateText, followed by that advice when there is some.
+    std::wstring VddStateWithAdvice(VddState s);
 
     // Needs administrator rights. Writes a default vdd_settings.xml if there is none, enables the
     // existing device or creates the root device and installs driverDir\MttVDD.inf, and registers the
@@ -105,8 +110,6 @@ namespace pd
     // The certificate that signed a file or a catalog (DER bytes) and the name on it. It says who signed, not whether the
     // signature is good: ask HasValidSignature for that.
     bool SignerCertificate(const std::wstring &signedPath, std::vector<unsigned char> &der, std::wstring &name);
-    // SHA-256 of a file as lower-case hex: how a shipped file is told from a replaced one before it is trusted or run.
-    bool Sha256Hex(const std::wstring &path, std::string &hex);
     // Is test-signing on (bcdedit /set testsigning on)? Only then does Windows load a driver that Microsoft did not sign.
     bool TestSigningOn();
 

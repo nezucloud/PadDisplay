@@ -9,6 +9,8 @@
 #include "text.h"
 #include "childprocess.h"
 #include "setup.h"
+#include "sha256.h"
+#include "windowsbuild.h"
 
 #include "../../third_party/padmic/include/padmic_public.h"
 
@@ -242,6 +244,12 @@ namespace pd
         {
             if (err == ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED || err == ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED)
                 return L"Windows asked whether to install software from the driver's publisher, and the answer was no (" + std::to_wstring(err) + L")";
+            // An offline Windows 10 without recent updates lacks the root certificate the driver is signed under: Windows
+            // downloads such roots on demand, so it refuses the driver until it can.
+            if (err == ERROR_DRIVER_STORE_ADD_FAILED)
+                return L"Windows could not check the driver's signature, probably because it has not downloaded the root certificate yet. "
+                       L"Connect the PC to the internet or run Windows Update, then try again (" +
+                       std::to_wstring(err) + L")";
             return LastErrorText(err);
         }
 
@@ -637,6 +645,27 @@ namespace pd
 
     VddState QueryVdd(std::wstring *detail) { return QueryDevice(kDisplayClass, kHardwareId, detail); }
 
+    std::wstring VddProblemAdvice()
+    {
+        ULONG problem = 0;
+        if (QueryDevice(kDisplayClass, kHardwareId, nullptr, &problem) != VddState::Problem || problem != CM_PROB_FAILED_ADD)
+            return L"";
+        // Windows 10 2004 refuses the driver's IddCxDeviceInitConfig with STATUS_INVALID_PARAMETER, so the device stops with code 31:
+        // measured on 19041.264 and on 19041.1415, its last update. The driver's users report 21H2 and 22H2 with their updates
+        // working. No newer driver build avoids that call, so the way out is a newer Windows 10.
+        if (WindowsBuild() < kFirstWindows11Build)
+            return L"Windows refused to start the virtual monitor driver (code 31). It needs Windows 10 version 22H2 with its updates: "
+                   L"update Windows on the PC, restart, then choose 'Repair virtual monitor driver' in the PadDisplay tray menu.";
+        return L"Windows refused to start the virtual monitor driver (code 31). Restart the PC, then choose 'Repair virtual monitor "
+               L"driver' in the PadDisplay tray menu.";
+    }
+
+    std::wstring VddStateWithAdvice(VddState s)
+    {
+        const std::wstring advice = s == VddState::Problem ? VddProblemAdvice() : L"";
+        return advice.empty() ? VddStateText(s) : std::wstring(VddStateText(s)) + L". " + advice;
+    }
+
     VddState QueryVigem() { return QueryDevice(kSystemClass, kVigemHardwareId, nullptr); }
 
     VddState QueryMic(std::wstring *detail) { return QueryDevice(kMediaClass, kMicHardwareId, detail); }
@@ -681,37 +710,6 @@ namespace pd
         const char kVigemSha256[] = "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a";
 
     } // namespace
-
-    bool Sha256Hex(const std::wstring &path, std::string &hex)
-    {
-        HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f == INVALID_HANDLE_VALUE)
-            return false;
-        BCRYPT_ALG_HANDLE alg = nullptr;
-        BCRYPT_HASH_HANDLE h = nullptr;
-        bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 && BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0;
-        std::vector<BYTE> buf(1 << 20);
-        DWORD got = 0;
-        while (ok && ::ReadFile(f, buf.data(), DWORD(buf.size()), &got, nullptr) && got > 0)
-            ok = BCryptHashData(h, buf.data(), got, 0) == 0;
-        BYTE digest[32] = {};
-        ok = ok && BCryptFinishHash(h, digest, sizeof(digest), 0) == 0;
-        if (h)
-            BCryptDestroyHash(h);
-        if (alg)
-            BCryptCloseAlgorithmProvider(alg, 0);
-        CloseHandle(f);
-        if (!ok)
-            return false;
-        static const char kDigits[] = "0123456789abcdef";
-        hex.clear();
-        for (BYTE b : digest)
-        {
-            hex += kDigits[b >> 4];
-            hex += kDigits[b & 15];
-        }
-        return true;
-    }
 
     bool HasValidSignature(const std::wstring &path)
     {
@@ -1274,7 +1272,7 @@ namespace pd
                     for (int i = 0; i < 30 && QueryVdd() != VddState::Ready; ++i)
                         Sleep(200);
                     VddState s = QueryVdd();
-                    message = s == VddState::Ready ? L"Virtual monitor driver enabled." : std::wstring(L"Driver is ") + VddStateText(s);
+                    message = s == VddState::Ready ? L"Virtual monitor driver enabled." : L"Driver is " + VddStateWithAdvice(s);
                     return s == VddState::Ready;
                 }
             }
@@ -1319,7 +1317,7 @@ namespace pd
             VddState s = QueryVdd();
             message = s == VddState::Ready ? (reboot ? L"Virtual monitor driver installed. Restart Windows to finish."
                                                      : L"Virtual monitor driver installed.")
-                                           : std::wstring(L"Installed, but the driver is ") + VddStateText(s);
+                                           : L"Installed, but the driver is " + VddStateWithAdvice(s);
             LOGI("vdd: %s", Narrow(message).c_str());
             MarkAddedByPadDisplay(kAddedMonitor, true); // the device did not exist before: the uninstaller may take it away again
             return s == VddState::Ready;

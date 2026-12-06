@@ -361,11 +361,11 @@ namespace pd
         return (r == PutBack::Done || r == PutBack::AlreadyThere) && !SnapshotRealDisplays().empty();
     }
 
-    bool ShowOnlyOn(const std::wstring &gdiName)
+    OnlyScreen ShowOnlyOn(const std::wstring &gdiName)
     {
         ScreenSetup all;
         if (!QueryActiveScreens(all))
-            return false;
+            return OnlyScreen::Failed;
         for (auto &path : all.paths)
         {
             if (_wcsicmp(SourceName(path).c_str(), gdiName.c_str()) != 0)
@@ -373,7 +373,7 @@ namespace pd
             const DISPLAYCONFIG_MODE_INFO *source = ModeAt(all, path.sourceInfo.modeInfoIdx);
             const DISPLAYCONFIG_MODE_INFO *target = ModeAt(all, path.targetInfo.modeInfoIdx);
             if (!source || !target)
-                return false;
+                return OnlyScreen::Failed;
             // Only this path, as the primary display. No SDC_SAVE_TO_DATABASE: see realscreens.h.
             DISPLAYCONFIG_MODE_INFO only[2] = {*source, *target};
             only[0].sourceMode.position = {0, 0};
@@ -383,9 +383,11 @@ namespace pd
             LONG r = SetDisplayConfig(1, &p, 2, only, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
             const size_t others = all.paths.size() - 1;
             LOGI("display: %ls is now the only screen (%zu other screen%s off) -> %ld", gdiName.c_str(), others, others == 1 ? "" : "s", r);
-            return r == ERROR_SUCCESS;
+            if (r == ERROR_SUCCESS)
+                return OnlyScreen::On;
+            return r == ERROR_ACCESS_DENIED ? OnlyScreen::NotNow : OnlyScreen::Failed;
         }
-        return false;
+        return OnlyScreen::Failed;
     }
 
     namespace

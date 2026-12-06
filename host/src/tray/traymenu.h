@@ -38,6 +38,9 @@ namespace pd
         ID_UAC_CLICK,
         ID_LOCK_SCREEN,
         ID_PRESIGNIN,
+        ID_UPDATE,
+        ID_CHECK_UPDATES,
+        ID_CHECK_UPDATES_NOW,
         ID_CODEC_AUTO = 200,
         ID_CODEC_HEVC,
         ID_CODEC_H264,
@@ -56,6 +59,9 @@ namespace pd
         int setupIncomplete = -1;
         bool micNeedsRepair = false;
         bool autostart = false;
+        std::wstring newerVersion; // empty: no newer PadDisplay known
+        bool checkingForUpdates = false;
+        bool updating = false;
     };
 
     void ShowTrayMenu(HWND owner, const Settings &settings, const TrayMenuState &state);

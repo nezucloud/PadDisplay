@@ -23,8 +23,10 @@ namespace pd
     {
 
         constexpr uint64_t kPingIntervalUs = 500000;
-        constexpr uint64_t kSilenceLimitUs = 10000000; // the tablet stopped answering
-        constexpr int kPipelineRetries = 150;          // about 30 s, for a mode switch
+        constexpr uint64_t kSilenceLimitUs = 10000000;      // the tablet stopped answering
+        constexpr int kPipelineRetries = 150;               // about 30 s, for a mode switch
+        constexpr uint64_t kKeepRealScreensOffUs = 2000000; // Windows re-applies its own layout within this after a change
+        constexpr DWORD kRealScreensPollMs = 250;           // a moment after a change is when it does: 8 wakeups per watch
         constexpr DWORD kMonitorSwitchOnMs = 15000;
 
     } // namespace
@@ -74,8 +76,7 @@ namespace pd
             recvThread_.join();
         if (inputThread_.joinable())
             inputThread_.join();
-        if (layoutThread_.joinable())
-            layoutThread_.join();
+        EndLayoutThread();
         gamepads_.reset(); // its rumble threads send on the socket
         if (qos_)
         {
@@ -261,6 +262,7 @@ namespace pd
         if (!vd.gdiName.empty())
             return true;
         VddState state = settings_.displayOverride.empty() ? QueryVdd() : VddState::Ready;
+        const std::string advice = state == VddState::Problem ? Narrow(VddProblemAdvice()) : "";
         // Each text names the item the tray shows for that state; SetVddFailed makes sure it is shown.
         SetVddFailed(true);
         SendError(ErrNoDisplay,
@@ -268,6 +270,7 @@ namespace pd
                   : state == VddState::Disabled && switchOnFailed
                       ? "PadDisplay could not switch the virtual monitor on. Right-click the PadDisplay tray icon on the PC and choose 'Enable virtual monitor driver'."
                   : state == VddState::Disabled ? "The virtual monitor driver is disabled on the PC. Right-click the PadDisplay tray icon and choose 'Enable virtual monitor driver'."
+                  : !advice.empty()             ? advice.c_str()
                                                 : "Virtual monitor not found on the PC. Right-click the PadDisplay tray icon and choose 'Repair virtual monitor driver'.");
         return false;
     }
@@ -314,7 +317,10 @@ namespace pd
         }
         havePlacement_ = CurrentPlacement(gdiName_, placement_);
         onlyScreen_ = (hello_.flags & HelloOnlyScreen) != 0 && conn_.s != INVALID_SOCKET && settings_.displayOverride.empty();
-        if (onlyScreen_ && !ShowOnlyOn(gdiName_))
+        const OnlyScreen only = onlyScreen_ ? ShowOnlyOn(gdiName_) : OnlyScreen::On;
+        // A tablet that reconnects while the PC is locked lands here: Serve switches the real screens off after sign-in.
+        onlyScreenPending_ = only == OnlyScreen::NotNow;
+        if (only == OnlyScreen::Failed)
         {
             onlyScreen_ = false;
             SendNotice("Could not switch the PC's own screens off. The tablet is an extra screen for now. See the PadDisplay log.");
@@ -354,16 +360,74 @@ namespace pd
     {
         if (!settings_.displayOverride.empty())
             return;
-        layoutThread_ = std::thread([this]
-                                    {
-        if (!onlyScreen_) {
-            if (RestoreRealScreens() > 0) layoutChanged_ = true;
+        if (onlyScreen_)
+        {
+            KeepRealScreensOff(); // that re-applied layout switches the real screens back on
             return;
         }
-        for (int i = 0; i < 8 && !stop_; ++i) { // that re-applied layout switches the real screens back on
-            Sleep(250);
-            if (!SnapshotRealDisplays().empty() && ShowOnlyOn(gdiName_)) layoutChanged_ = true;
-        } });
+        layoutThread_ = std::thread([this]
+                                    {
+            if (RestoreRealScreens() > 0) layoutChanged_ = true; });
+    }
+
+    // Only-screen mode, session thread: has the layout thread switch the real screens off again whenever they come on within
+    // kKeepRealScreensOffUs. Never waits for it, because SetDisplayConfig takes a mode switch: a watch under way just runs longer.
+    void Session::KeepRealScreensOff()
+    {
+        {
+            std::lock_guard lock(layoutMutex_);
+            keepOffUntilUs_ = NowUs() + kKeepRealScreensOffUs;
+        }
+        layoutCv_.notify_one();
+        if (!layoutThread_.joinable())
+            layoutThread_ = std::thread([this]
+                                        { KeepRealScreensOffLoop(); });
+    }
+
+    // Blocked between watches, so only-screen mode costs no wakeups while the layout stays put.
+    void Session::KeepRealScreensOffLoop()
+    {
+        for (;;)
+        {
+            {
+                std::unique_lock lock(layoutMutex_);
+                layoutCv_.wait(lock, [this]
+                               { return layoutEnding_ || stop_ || NowUs() < keepOffUntilUs_; });
+                if (layoutEnding_ || stop_)
+                    return;
+            }
+            if (!WatchRealScreensOff())
+                SendNotice("Windows did not let PadDisplay switch the PC's own screens off. PadDisplay tries again after a sign-in "
+                           "screen or UAC prompt; or reconnect the tablet. See the PadDisplay log.");
+        }
+    }
+
+    // Until the deadline, which a new request moves on. False: the real screens are on at the end and Windows refused to switch
+    // them off. layoutChanged_ makes the stream re-read its target.
+    bool Session::WatchRealScreensOff()
+    {
+        bool off = true;
+        while (!stop_ && NowUs() < keepOffUntilUs_)
+        {
+            Sleep(kRealScreensPollMs);
+            const bool on = !SnapshotRealDisplays().empty();
+            off = !on || ShowOnlyOn(gdiName_) == OnlyScreen::On;
+            if (on && off)
+                layoutChanged_ = true;
+        }
+        return off || stop_;
+    }
+
+    // Wakes the only-screen watch to end it; one under way ends within kRealScreensPollMs of stop_.
+    void Session::EndLayoutThread()
+    {
+        {
+            std::lock_guard lock(layoutMutex_);
+            layoutEnding_ = true;
+        }
+        layoutCv_.notify_all();
+        if (layoutThread_.joinable())
+            layoutThread_.join();
     }
 
     // Marks the stream as audio/video so Wi-Fi (WMM) gives it the video access category. Off by default: on some routers the
@@ -397,10 +461,15 @@ namespace pd
             }
             if (r == 0)
             {
+                // Windows can switch the real screens on while the PC is locked (a display that wakes, the sign-in screen), and
+                // leaves them on after sign-in.
+                onlyScreenPending_ |= secureDesktop_ && onlyScreen_;
                 if (!WaitOutSecureDesktop(told))
                     break;
                 continue;
             }
+            if (std::exchange(onlyScreenPending_, false))
+                KeepRealScreensOff();
             failures = 0;
             told = Told::None;
             SendLockState(false); // streaming the desktop normally: hide the password box
@@ -522,8 +591,7 @@ namespace pd
             recvThread_.join();
         if (inputThread_.joinable())
             inputThread_.join();
-        if (layoutThread_.joinable())
-            layoutThread_.join();
+        EndLayoutThread();
         if (input_)
             input_->ReleaseAll();
         gamepads_.reset();         // unplugs the virtual controllers

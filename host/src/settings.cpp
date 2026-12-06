@@ -93,6 +93,9 @@ namespace pd
             ini.Bool(L"preSignInAccess", s.preSignInAccess);
             ini.Bool(L"runAsAdmin", s.runAsAdmin);
             ini.Bool(L"autostartTask", s.autostartTask);
+            ini.Bool(L"checkForUpdates", s.checkForUpdates);
+            ini.Text(L"skippedVersion", s.skippedVersion);
+            ini.Number(L"lastUpdateCheck", s.lastUpdateCheck);
             ini.Number(L"pin", s.pin);
         }
 
