@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private lateinit var discovery: Discovery
     private val ui by lazy { Ui(this) }
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
+    private val updates by lazy { UpdateScreens(this, prefs, appVersion) }
     private var pendingHost: String? = null
     private var pendingPort = Protocol.TCP_PORT
     private var pendingPin = 0
@@ -49,7 +51,8 @@ class MainActivity : Activity() {
         col.addView(inputCard(), spaced(bottom = ui.dp(14)))
         col.addView(audioCard(), spaced(bottom = ui.dp(14)))
         col.addView(mediaCard(), spaced(bottom = ui.dp(14)))
-        col.addView(displayCard(), spaced(bottom = ui.dp(6)))
+        col.addView(displayCard(), spaced(bottom = ui.dp(14)))
+        col.addView(updatesCard(), spaced(bottom = ui.dp(6)))
 
         setContentView(ScrollView(this).apply {
             isFillViewport = true
@@ -57,12 +60,12 @@ class MainActivity : Activity() {
         })
         discovery = Discovery(this) { showHosts(it) }
         showHosts(emptyList())
+        updates.onCreate(intent)
     }
 
     private fun addHeader(col: LinearLayout) {
         col.addView(ui.text("PadDisplay", 32f, R.color.pd_text, bold = true))
-        val version = packageManager.getPackageInfo(packageName, 0).versionName
-        col.addView(ui.caption("by Nezucloud · v$version").apply { setPadding(0, ui.dp(2), 0, 0) })
+        col.addView(ui.caption("by Nezucloud · v$appVersion").apply { setPadding(0, ui.dp(2), 0, 0) })
         col.addView(ui.text("Use this tablet as an extra monitor for your PC. Start PadDisplay on the PC first.", 15f, R.color.pd_text2).apply {
             setPadding(0, ui.dp(12), 0, ui.dp(18))
         })
@@ -180,6 +183,19 @@ class MainActivity : Activity() {
         return display
     }
 
+    private fun updatesCard(): LinearLayout {
+        val card = ui.card("Updates")
+        ui.addRow(card, toggle("Check for updates",
+            "When PadDisplay opens, at most once a day, it asks GitHub whether a newer version is out. GitHub sees this tablet's IP address and the PadDisplay version, nothing else.",
+            Updater.KEY_ENABLED, true))
+        ui.addRow(card, LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, ui.dp(10), 0, ui.dp(12))
+            addView(ui.tonalButton("Check for updates now") { updates.checkNow() })
+        })
+        return card
+    }
+
     private fun spaced(top: Int = 0, bottom: Int = 0) =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = top
@@ -207,11 +223,18 @@ class MainActivity : Activity() {
         val on = ShortcutService.isEnabled(this)
         shortcutState.text = if (on) "Keyboard service is on" else "Keyboard service is off: system shortcuts stay with the tablet"
         shortcutState.setTextColor(ui.color(if (on) R.color.pd_ok else R.color.pd_text2))
+        updates.onResume()
     }
 
     override fun onPause() {
         discovery.stop()
+        updates.onPause()
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        updates.onDestroy()
+        super.onDestroy()
     }
 
     private fun showHosts(hosts: List<Discovery.Host>) {

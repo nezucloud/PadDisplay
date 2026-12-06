@@ -1,7 +1,7 @@
 ; PadDisplay by Nezucloud. Copyright (c) 2026 Nezucloud.
 ; SPDX-License-Identifier: MIT
 ; The Windows installer (Inno Setup 6). Build it with build-installer.cmd, which builds host\dist\PadDisplay first.
-; It copies the same files the portable zip holds into Program Files and then lets PadDisplay.exe do the setup, one step
+; It copies host\dist\PadDisplay into Program Files and then lets PadDisplay.exe do the setup, one step
 ; per ticked box (the --install-... commands in src\main.cpp), so the installer and the tray menu share one implementation.
 
 #ifndef AppVersion
@@ -69,8 +69,8 @@ Name: "{autodesktop}\PadDisplay"; Filename: "{app}\PadDisplay.exe"; Tasks: deskt
 
 [Run]
 ; With the sign-in task, start it through the task: that is the start with administrator rights and no prompt.
-Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn ""PadDisplay Autostart"""; Description: "Start PadDisplay"; Flags: runhidden nowait postinstall skipifsilent; Tasks: adminstart
-Filename: "{app}\PadDisplay.exe"; Description: "Start PadDisplay"; Flags: nowait postinstall skipifsilent runasoriginaluser; Tasks: not adminstart
+Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn ""PadDisplay Autostart"""; Description: "Start PadDisplay"; Flags: runhidden nowait postinstall; Tasks: adminstart; Check: StartPadDisplayAfterwards
+Filename: "{app}\PadDisplay.exe"; Description: "Start PadDisplay"; Flags: nowait postinstall runasoriginaluser; Tasks: not adminstart; Check: StartPadDisplayAfterwards
 
 [UninstallRun]
 ; Before the files go: PadDisplay takes away what it added to Windows (see RunUninstallSetup in src\main.cpp).
@@ -85,10 +85,42 @@ Type: dirifempty; Name: "{app}"
 const
   WM_CLOSE = $0010;
   RunningMutex = 'Local\PadDisplayHost';
+  LogonService = 'PadDisplayLogon';
 
 var
   FailedSteps: String;
   FirstStep: Boolean;
+  LogonServiceStopped: Boolean;
+
+// A silent install by an administrator's script leaves PadDisplay closed. A silent update that PadDisplay started itself
+// (/UPDATE=1, see VerifiedSetup::Run in src\update\updater.cpp) starts it again, like the box on the last page does.
+function StartPadDisplayAfterwards: Boolean;
+begin
+  Result := (not WizardSilent) or (ExpandConstant('{param:UPDATE|0}') = '1');
+end;
+
+function RunHidden(const FileName, Parameters: String): Integer;
+begin
+  if not Exec(FileName, Parameters, '', SW_HIDE, ewWaitUntilTerminated, Result) then
+    Result := -1;
+end;
+
+// PadDisplay.exe also runs as System: the sign-in screen service with its worker, and the UAC and sign-in screen input
+// helper, which stays two minutes after its last use. Each keeps the file in use, and a file in use makes a silent update
+// fail. net stop waits until the service has stopped its worker; the helper is idle once the tray copy is gone.
+procedure StopSystemHelpers;
+begin
+  LogonServiceStopped := RunHidden(ExpandConstant('{sys}\net.exe'), 'stop ' + LogonService) = 0;
+  RunHidden(ExpandConstant('{sys}\taskkill.exe'), '/f /fi "USERNAME eq SYSTEM" /im PadDisplay.exe');
+end;
+
+// Also after a cancelled or failed install: the service was running before this setup, so it runs after it.
+procedure StartLogonServiceAgain;
+begin
+  if LogonServiceStopped then
+    RunHidden(ExpandConstant('{sys}\net.exe'), 'start ' + LogonService);
+  LogonServiceStopped := False;
+end;
 
 // Asks a running PadDisplay to exit the way its tray menu does, and waits until it has cleaned up and gone.
 function ClosePadDisplay: Boolean;
@@ -112,7 +144,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not ClosePadDisplay then
-    Result := 'PadDisplay is still running. Choose Exit in its tray menu, then start this setup again.';
+    Result := 'PadDisplay is still running. Choose Exit in its tray menu, then start this setup again.'
+  else
+    StopSystemHelpers;
 end;
 
 // One setup step is one run of PadDisplay.exe; they all write to install-driver.log in %LOCALAPPDATA%\PadDisplay.
@@ -156,6 +190,12 @@ begin
     SuppressibleMsgBox('PadDisplay is installed, but these parts could not be set up:' + FailedSteps + #13#10#13#10 +
       'The reason is in ' + ExpandConstant('{localappdata}\PadDisplay\install-driver.log') +
       '. You can try again from PadDisplay''s tray menu.', mbError, MB_OK, IDOK);
+  StartLogonServiceAgain;
+end;
+
+procedure DeinitializeSetup;
+begin
+  StartLogonServiceAgain;
 end;
 
 function InitializeUninstall: Boolean;

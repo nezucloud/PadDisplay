@@ -104,6 +104,21 @@ namespace
         Expect("pin", loaded.pin == 123456);
     }
 
+    void TheUpdateCheckIsOnByDefaultAndItsStateIsKept()
+    {
+        Expect("on by default", LoadedFrom("").checkForUpdates);
+        Settings settings = LoadedFrom("");
+        settings.checkForUpdates = false;
+        settings.skippedVersion = L"v0.4.3";
+        settings.lastUpdateCheck = 4000000000u; // past 2^31: a time in 2096 must not turn negative
+        settings.SaveTo(TestIniPath());
+        Settings loaded;
+        loaded.LoadFrom(TestIniPath());
+        Expect("switched off", !loaded.checkForUpdates);
+        Expect("skipped version", loaded.skippedVersion == L"v0.4.3");
+        Expect("last check", loaded.lastUpdateCheck == 4000000000u);
+    }
+
     void TheDiagnosticSwitchIsReadButNeverAddedToTheFile()
     {
         Expect("read", LoadedFrom("profile=1\r\n").profile);
@@ -121,6 +136,7 @@ int main()
     TheNewPinIsSaved();
     AMissingKeyKeepsItsDefault();
     ValuesSurviveASaveAndALoad();
+    TheUpdateCheckIsOnByDefaultAndItsStateIsKept();
     TheDiagnosticSwitchIsReadButNeverAddedToTheFile();
     DeleteFileW(TestIniPath().c_str());
     if (failures == 0)

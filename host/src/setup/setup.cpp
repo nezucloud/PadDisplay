@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "setup.h"
 #include "log.h"
+#include "sha256.h"
 #include "vdd.h"
 
 #include <windows.h>

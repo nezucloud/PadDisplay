@@ -1,5 +1,6 @@
 # Builds and unit-tests the Windows host and the Android app on every push / pull request and keeps
-# the results as downloadable artifacts. Releases are made by hand from these artifacts.
+# the results as downloadable artifacts. Releases are not made from them: CI signs the APK with a new key on every run,
+# and tablets only update in place to an APK with the release key, so releases are built by hand on the release PC.
 name: build
 
 on:
@@ -24,7 +25,7 @@ jobs:
         with:
           name: PadDisplay-android
           path: android/app/build/outputs/apk/release
-      - name: Build host, installer and portable zip (VS 2022, CMake, Ninja, Inno Setup)
+      - name: Build host and installer (VS 2022, CMake, Ninja, Inno Setup)
         shell: cmd
         run: host\installer\build-installer.cmd
       - name: Unit tests

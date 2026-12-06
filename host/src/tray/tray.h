@@ -9,6 +9,7 @@
 #include "net/discovery.h"
 #include "settings.h"
 #include "setup/vdd.h"
+#include "update/update_worker.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -57,7 +58,9 @@ namespace pd
         {
             Other,
             Gamepad,
-            Mic
+            Mic,
+            Update,      // a newer PadDisplay: a click asks whether to install it
+            UpdateFailed // a click opens the release page
         };
 
         void CreateTrayWindow(HINSTANCE instance);
@@ -69,7 +72,8 @@ namespace pd
         bool LeavesMonitorToTheNextInstance() const { return exit_ != ExitKind::Quit; }
         void RemoveVirtualMonitor();
 
-        void Balloon(const std::wstring &title, const std::wstring &text, DWORD icon = NIIF_INFO);
+        void Balloon(const std::wstring &title, const std::wstring &text, DWORD icon = NIIF_INFO); // the topic read from the text
+        void Balloon(const std::wstring &title, const std::wstring &text, DWORD icon, BalloonTopic topic);
         void OnTrayIcon(HWND hwnd, UINT mouseMessage);
         void OnBalloonClicked();
         void OnMicSetupRequest(bool askNow);
@@ -93,12 +97,18 @@ namespace pd
         void ReportGamepadInstall();
         void FinishMonitorInstall(HWND hwnd, bool succeeded);
 
+        void ScheduleUpdateCheck(HWND hwnd);
+        void OnUpdateChecked(HWND hwnd, UpdateCheck result, bool userAsked);
+        void OfferUpdate(HWND hwnd);
+        void OnUpdateNotInstalled(bool setupRan, DWORD setupExitCode);
+
         Settings &settings_;
         SingleInstance &instance_;
         std::unique_ptr<Server> server_;
         DiscoveryBeacon beacon_;
         AdbReverser adb_;
         MicDriverSwitch micDriver_;
+        std::unique_ptr<UpdateWorker> updates_; // made with the window it reports to
 
         std::mutex statusMutex_; // the stream thread takes this once a second: never held across anything slow
         std::wstring status_ = L"Waiting for tablet";

@@ -8,6 +8,7 @@
 
 #include "log.h"
 #include "text.h"
+#include "windowsbuild.h"
 
 #include <windows.h>
 #include <knownfolders.h>
@@ -33,13 +34,7 @@ namespace pd
         using CreateVirtualCameraFn = HRESULT(WINAPI *)(MFVirtualCameraType, MFVirtualCameraLifetime, MFVirtualCameraAccess, LPCWSTR, LPCWSTR,
                                                         const GUID *, ULONG, IMFVirtualCamera **);
 
-        bool OsHasVirtualCamera()
-        {
-            using RtlGetVersionFn = LONG(WINAPI *)(OSVERSIONINFOW *);
-            auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
-            OSVERSIONINFOW v{sizeof(v)};
-            return fn && fn(&v) == 0 && v.dwBuildNumber >= 22000;
-        }
+        bool OsHasVirtualCamera() { return WindowsBuild() >= kFirstWindows11Build; }
 
         std::wstring InstallDir()
         {

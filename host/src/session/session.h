@@ -94,6 +94,10 @@ namespace pd
         bool AttachMonitor(const DisplayMode &want, DisplayMode &active);
         void StartSecureDesktopHelp();
         void WatchLayoutWhileStarting();
+        void KeepRealScreensOff();
+        void KeepRealScreensOffLoop();
+        bool WatchRealScreensOff();
+        void EndLayoutThread();
         void TagStreamForWifi();
         void Serve(); // streams and injects input until the session ends
         void StartInputThreads();
@@ -177,9 +181,14 @@ namespace pd
         std::deque<std::pair<Msg, std::vector<uint8_t>>> inputQueue_;
         std::unique_ptr<GamepadBridge> gamepads_; // made by the input thread when a controller first reports
 
-        std::thread layoutThread_;   // puts the real screens back while the stream starts
-        bool onlyScreen_ = false;    // the tablet asked to be the PC's only screen: the real ones are off
-        VirtualPlacement placement_; // where the virtual monitor was attached, before only-screen mode moved it to (0,0)
+        std::thread layoutThread_; // puts the real screens back while the stream starts; in only-screen mode, keeps them off
+        std::mutex layoutMutex_;   // held only to hand the only-screen watch a deadline, never across a display change
+        std::condition_variable layoutCv_;
+        std::atomic<uint64_t> keepOffUntilUs_{0}; // written under layoutMutex_: the only-screen watch runs until then
+        bool layoutEnding_ = false;               // layoutMutex_: the session is over, the only-screen watch ends
+        bool onlyScreen_ = false;                 // the tablet asked to be the PC's only screen: the real ones are off
+        bool onlyScreenPending_ = false;          // session thread only: a secure desktop kept or may have undone that; redo it when it is gone
+        VirtualPlacement placement_;              // where the virtual monitor was attached, before only-screen mode moved it to (0,0)
         bool havePlacement_ = false;
         std::atomic<bool> layoutChanged_{false}; // it moved one: the capture target must be re-read
 
