@@ -6,6 +6,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.graphics.Color
@@ -113,6 +114,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        if (prefs.getBoolean("portrait", false)) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Ask the panel for the chosen refresh rate (0 = highest it supports, e.g. 120 Hz).
         val mode = DisplayModes.pick(this, prefs.getInt("refreshRate", 0))
@@ -296,8 +298,10 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
         // The PC renders, encodes and sends this size; below the panel's, this tablet upscales it.
-        val w = scaledToRender(maxOf(metrics.widthPixels, metrics.heightPixels))
-        val h = scaledToRender(minOf(metrics.widthPixels, metrics.heightPixels))
+        val (width, height) = DisplayModes.streamSize(metrics.widthPixels, metrics.heightPixels,
+            requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)
+        val w = scaledToRender(width)
+        val h = scaledToRender(height)
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         var flags = Protocol.HELLO_RECONNECTS
         if (prefs.getBoolean("gamingMode", false)) flags = flags or Protocol.HELLO_GAMING_MODE
