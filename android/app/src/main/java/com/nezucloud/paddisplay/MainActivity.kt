@@ -158,6 +158,9 @@ class MainActivity : Activity() {
         ui.addRow(display, toggle("Use this tablet as the PC's only screen",
             "Off = an extra screen next to the PC's own. On = the PC's own screens are switched off while this tablet is connected, and come back when it disconnects.",
             "onlyScreen", false))
+        ui.addRow(display, toggle("Portrait mode",
+            "Use the tablet upright on the next connection. Leave Windows display orientation set to Landscape.",
+            "portrait", false))
         ui.addRow(display, toggle("Gaming mode",
             "The stream gets GPU time ahead of the game. Turn it on if the picture stutters while a game uses the whole GPU. With little free video memory it can freeze the NVIDIA encoder.",
             "gamingMode", false))

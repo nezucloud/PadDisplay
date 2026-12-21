@@ -8,6 +8,10 @@ import kotlin.math.roundToInt
 
 /** Refresh rates the panel supports at its native resolution. */
 object DisplayModes {
+    // Android may still report the previous orientation when we send the hello.
+    fun streamSize(width: Int, height: Int, portrait: Boolean): Pair<Int, Int> =
+        if ((width < height) == portrait) width to height else height to width
+
     @Suppress("DEPRECATION")
     private fun nativeModes(activity: Activity): List<Display.Mode> {
         val modes = activity.windowManager.defaultDisplay.supportedModes.toList()
