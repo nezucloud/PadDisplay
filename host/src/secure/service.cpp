@@ -270,13 +270,18 @@ namespace pd
         put(L"wifiBitrateMbps", s.wifiBitrateMbps);
         put(L"minBitrateMbps", s.minBitrateMbps);
         put(L"adaptive", s.adaptive);
+        put(L"autoFramesInFlight", s.autoFramesInFlight);
         put(L"maxFramesInFlight", s.maxFramesInFlight);
+        put(L"quietWifi", s.quietWifi);
+        puts(L"udpVideo", s.udpVideo);
         puts(L"codec", s.codec);
         put(L"maxFps", s.maxFps);
         puts(L"encoder", s.encoder);
         puts(L"gpu", s.gpu);
         put(L"nvencPreset", s.nvencPreset);
         put(L"drawCursor", s.drawCursor);
+        put(L"localPointer", s.localPointer);
+        put(L"instantPatches", s.instantPatches);
         put(L"preSignInAccess", s.preSignInAccess);
     }
 
@@ -292,13 +297,18 @@ namespace pd
         s.wifiBitrateMbps = geti(L"wifiBitrateMbps", s.wifiBitrateMbps);
         s.minBitrateMbps = geti(L"minBitrateMbps", s.minBitrateMbps);
         s.adaptive = geti(L"adaptive", s.adaptive) != 0;
+        s.autoFramesInFlight = geti(L"autoFramesInFlight", s.autoFramesInFlight) != 0;
         s.maxFramesInFlight = geti(L"maxFramesInFlight", s.maxFramesInFlight);
+        s.quietWifi = geti(L"quietWifi", s.quietWifi) != 0;
+        s.udpVideo = gets(L"udpVideo", s.udpVideo);
         s.codec = gets(L"codec", s.codec);
         s.maxFps = geti(L"maxFps", s.maxFps);
         s.encoder = gets(L"encoder", s.encoder);
         s.gpu = gets(L"gpu", s.gpu);
         s.nvencPreset = geti(L"nvencPreset", s.nvencPreset);
         s.drawCursor = geti(L"drawCursor", s.drawCursor) != 0;
+        s.localPointer = geti(L"localPointer", s.localPointer) != 0;
+        s.instantPatches = geti(L"instantPatches", s.instantPatches) != 0;
         s.preSignInAccess = geti(L"preSignInAccess", s.preSignInAccess) != 0;
     }
 
@@ -430,6 +440,7 @@ namespace pd
                                     // would offer the tablet's password box but drop every character it sent. The
                                     // machine config does not carry this flag, so set it here (the user opted into
                                     // pre-sign-in access by installing the service; see SECURITY.md).
+        s.atSignInScreen = true;
         s.monitorOnlyWhileConnected = false;
         s.removeMonitorOnExit = false;
         LOGI("logon-host: serving the sign-in screen %ls (Wi-Fi + TLS only)", s.displayOverride.c_str());

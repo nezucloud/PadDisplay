@@ -1,10 +1,11 @@
 // PadDisplay by Nezucloud. Copyright (c) 2026 Nezucloud.
 // SPDX-License-Identifier: MIT
 // Media Foundation hardware encoder (Intel Quick Sync / AMD AMF MFTs). Used when the virtual
-// display is rendered by a non-NVIDIA adapter. BGRA -> NV12 happens on the GPU with the
-// D3D11 video processor, then the NV12 surface goes to the async hardware MFT.
+// display is rendered by a non-NVIDIA adapter whose own interface PadDisplay does not use (encoder_intel.cpp) or that
+// refused it. BGRA -> NV12 happens on the GPU, then the NV12 surface goes to the async hardware MFT.
 #include "encoder.h"
 #include "log.h"
+#include "nv12_converter.h"
 #include "text.h"
 
 #include <strmif.h>
@@ -15,7 +16,6 @@
 #include <mftransform.h>
 #include <wrl/client.h>
 #include <algorithm>
-#include <array>
 
 using Microsoft::WRL::ComPtr;
 
@@ -52,7 +52,6 @@ namespace pd
                 // exists, so an idle host does not pay for the extra wakeups.
                 timerRaised_ = timeBeginPeriod(1) == TIMERR_NOERROR;
                 device_ = device;
-                device_->GetImmediateContext(&ctx_);
                 if (!FindMft() || !InitConverter() || !AttachMftToDevice())
                     return false;
                 SetRateOptions();
@@ -71,20 +70,17 @@ namespace pd
                 return true;
             }
 
-            ID3D11Texture2D *InputTexture() override { return bgra_.Get(); }
+            ID3D11Texture2D *InputTexture() override { return converter_.Source(); }
 
             bool Encode(bool forceIdr, uint64_t ptsUs, std::vector<uint8_t> &out, bool &keyframe) override
             {
-                cur_ = (cur_ + 1) % kRing;
-                D3D11_VIDEO_PROCESSOR_STREAM stream{};
-                stream.Enable = TRUE;
-                stream.pInputSurface = inView_.Get();
-                if (FAILED(videoCtx_->VideoProcessorBlt(processor_.Get(), outViews_[cur_].Get(), 0, 1, &stream)))
+                ID3D11Texture2D *picture = converter_.Convert();
+                if (!picture)
                     return Fail("VideoProcessorBlt");
 
                 ComPtr<IMFMediaBuffer> buf;
                 ComPtr<IMFSample> sample;
-                if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), nv12_[cur_].Get(), 0, FALSE, &buf)))
+                if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), picture, 0, FALSE, &buf)))
                     return Fail("surface buffer");
                 MFCreateSample(&sample);
                 sample->AddBuffer(buf.Get());
@@ -115,7 +111,12 @@ namespace pd
             bool SetBitrate(int kbps) override
             {
                 cfg_.bitrateKbps = kbps;
-                return codecApi_ && SetCodecValue(CODECAPI_AVEncCommonMeanBitRate, VT_UI4, kbps * 1000);
+                if (!codecApi_)
+                    return false;
+                const ULONG bps = ULONG(kbps) * 1000;
+                if (peakRate_)
+                    SetCodecValue(CODECAPI_AVEncCommonMaxBitRate, VT_UI4, bps);
+                return SetCodecValue(CODECAPI_AVEncCommonMeanBitRate, VT_UI4, bps);
             }
 
             const char *Name() const override { return "MediaFoundation"; }
@@ -181,57 +182,9 @@ namespace pd
 
             bool InitConverter()
             {
-                if (FAILED(device_.As(&videoDev_)) || FAILED(ctx_.As(&videoCtx_)))
-                    return Fail("no D3D11 video device");
-                D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
-                cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-                cd.InputFrameRate = {UINT(cfg_.fps), 1};
-                cd.InputWidth = cd.OutputWidth = cfg_.width;
-                cd.InputHeight = cd.OutputHeight = cfg_.height;
-                cd.OutputFrameRate = {UINT(cfg_.fps), 1};
-                cd.Usage = D3D11_VIDEO_USAGE_OPTIMAL_SPEED;
-                if (FAILED(videoDev_->CreateVideoProcessorEnumerator(&cd, &vpEnum_)) ||
-                    FAILED(videoDev_->CreateVideoProcessor(vpEnum_.Get(), 0, &processor_)))
-                    return Fail("video processor");
-                D3D11_VIDEO_PROCESSOR_COLOR_SPACE inCs{}, outCs{};
-                inCs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
-                outCs.YCbCr_Matrix = 1; // BT.709
-                outCs.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235;
-                videoCtx_->VideoProcessorSetStreamColorSpace(processor_.Get(), 0, &inCs);
-                videoCtx_->VideoProcessorSetOutputColorSpace(processor_.Get(), &outCs);
-                videoCtx_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), 0, FALSE);
-                return CreateSurfaces();
-            }
-
-            bool CreateSurfaces()
-            {
-                D3D11_TEXTURE2D_DESC td{};
-                td.Width = cfg_.width;
-                td.Height = cfg_.height;
-                td.MipLevels = td.ArraySize = 1;
-                td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                td.SampleDesc.Count = 1;
-                td.Usage = D3D11_USAGE_DEFAULT;
-                td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-                if (FAILED(device_->CreateTexture2D(&td, nullptr, &bgra_)))
-                    return Fail("BGRA texture");
-                D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{};
-                iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-                if (FAILED(videoDev_->CreateVideoProcessorInputView(bgra_.Get(), vpEnum_.Get(), &iv, &inView_)))
-                    return Fail("video processor views");
-
-                td.Format = DXGI_FORMAT_NV12;
-                td.BindFlags = D3D11_BIND_RENDER_TARGET;
-                D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{};
-                ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-                for (int i = 0; i < kRing; ++i)
-                {
-                    if (FAILED(device_->CreateTexture2D(&td, nullptr, &nv12_[i])))
-                        return Fail("NV12 texture");
-                    if (FAILED(videoDev_->CreateVideoProcessorOutputView(nv12_[i].Get(), vpEnum_.Get(), &ov, &outViews_[i])))
-                        return Fail("video processor views");
-                }
-                return true;
+                const char *failed = nullptr;
+                const Nv12Request request{cfg_.width, cfg_.height, cfg_.fps, cfg_.width, cfg_.height, kRing};
+                return converter_.Init(device_.Get(), request, failed) || Fail(failed);
             }
 
             bool AttachMftToDevice()
@@ -258,8 +211,16 @@ namespace pd
                 if (!codecApi_)
                     return;
                 SetCodecValue(CODECAPI_AVLowLatencyMode, VT_BOOL, 1);
-                SetCodecValue(CODECAPI_AVEncCommonRateControlMode, VT_UI4, eAVEncCommonRateControlMode_CBR);
-                SetCodecValue(CODECAPI_AVEncCommonMeanBitRate, VT_UI4, cfg_.bitrateKbps * 1000);
+                const ULONG bps = ULONG(cfg_.bitrateKbps) * 1000;
+                // Intel's encoder accepts a new bitrate in CBR mode, reports success and keeps the old one (measured: 62 KB a frame
+                // before and after 30 -> 4 Mbps). With a peak-constrained rate it follows (11 KB), at the same encode time.
+                peakRate_ = SetCodecValue(CODECAPI_AVEncCommonRateControlMode, VT_UI4, eAVEncCommonRateControlMode_PeakConstrainedVBR) &&
+                            SetCodecValue(CODECAPI_AVEncCommonMaxBitRate, VT_UI4, bps);
+                if (!peakRate_)
+                    SetCodecValue(CODECAPI_AVEncCommonRateControlMode, VT_UI4, eAVEncCommonRateControlMode_CBR);
+                SetCodecValue(CODECAPI_AVEncCommonMeanBitRate, VT_UI4, bps);
+                // No AVEncCommonBufferSize: it cuts the burst of a window switch from 313 to 128 KB, but then Intel's HEVC encoder never
+                // answers a forced keyframe that does not fit, and the stream stops.
                 SetCodecValue(CODECAPI_AVEncMPVDefaultBPictureCount, VT_UI4, 0);
                 SetCodecValue(CODECAPI_AVEncMPVGOPSize, VT_UI4, 0xFFFFFFFF);
                 SetCodecValue(CODECAPI_AVEncCommonQualityVsSpeed, VT_UI4, 0); // fastest: ~1 ms less per 1440p frame than 60 on Intel
@@ -379,17 +340,9 @@ namespace pd
             EncoderConfig cfg_;
             std::string name_;
             ComPtr<ID3D11Device> device_;
-            ComPtr<ID3D11DeviceContext> ctx_;
-            ComPtr<ID3D11VideoDevice> videoDev_;
-            ComPtr<ID3D11VideoContext> videoCtx_;
-            ComPtr<ID3D11VideoProcessorEnumerator> vpEnum_;
-            ComPtr<ID3D11VideoProcessor> processor_;
-            ComPtr<ID3D11Texture2D> bgra_;
-            ComPtr<ID3D11VideoProcessorInputView> inView_;
-            std::array<ComPtr<ID3D11Texture2D>, kRing> nv12_;
-            std::array<ComPtr<ID3D11VideoProcessorOutputView>, kRing> outViews_;
-            int cur_ = 0;
+            Nv12Converter converter_;
             bool timerRaised_ = false;
+            bool peakRate_ = false; // the encoder took peak-constrained VBR, whose bitrate can change while it runs
 
             ComPtr<IMFActivate> activate_;
             ComPtr<IMFTransform> mft_;

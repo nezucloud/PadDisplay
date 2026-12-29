@@ -7,8 +7,9 @@
 namespace pd
 {
 
-    uint64_t NowUs();          // monotonic microseconds
-    void SleepUs(uint64_t us); // sub-millisecond-accurate sleep (high-resolution waitable timer)
+    uint64_t NowUs();                  // monotonic microseconds
+    uint64_t CounterToUs(int64_t qpc); // a QueryPerformanceCounter value on the same clock
+    void SleepUs(uint64_t us);         // sub-millisecond-accurate sleep (high-resolution waitable timer)
 
     // Windows 11 treats a window-less (tray) process as background after a few seconds and power-
     // throttles it (efficiency cores, coalesced timers): capture/encode latency rose from ~4 to ~14 ms.

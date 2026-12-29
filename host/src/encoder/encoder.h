@@ -38,6 +38,8 @@ namespace pd
     };
 
     std::unique_ptr<Encoder> CreateNvencEncoder();
+    std::unique_ptr<Encoder> CreateIntelEncoder();
+    std::unique_ptr<Encoder> CreateAmdEncoder();
     std::unique_ptr<Encoder> CreateMfEncoder();
 
 } // namespace pd

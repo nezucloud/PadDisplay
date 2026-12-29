@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // The tray icon's menu: what it shows, and the choices that only change a setting.
 #pragma once
+#include "encoder/game_queue.h"
 #include "settings.h"
 
 #include <windows.h>
@@ -41,6 +42,7 @@ namespace pd
         ID_UPDATE,
         ID_CHECK_UPDATES,
         ID_CHECK_UPDATES_NOW,
+        ID_GAME_QUEUE,
         ID_CODEC_AUTO = 200,
         ID_CODEC_HEVC,
         ID_CODEC_H264,
@@ -57,6 +59,7 @@ namespace pd
         std::string tlsFingerprint;
         bool installing = false;
         int setupIncomplete = -1;
+        GameQueue gameQueue = GameQueue::NoNvidia;
         bool micNeedsRepair = false;
         bool autostart = false;
         std::wstring newerVersion; // empty: no newer PadDisplay known

@@ -6,13 +6,24 @@
 #include "capture/adapters.h"
 #include "capture/capture.h"
 #include "capture/lockcapture.h"
+#include "capture/early_changes.h"
 #include "display/display.h"
+#include "encoder/encode_failures.h"
 #include "encoder/encoder.h"
+#include "encoder/gpu_priority.h"
 #include "input/gamepad.h"
 #include "input/input.h"
 #include "mic/micsink.h"
 #include "net/net.h"
+#include "net/quiet_wifi.h"
+#include "net/video_udp.h"
 #include "protocol.h"
+#include "flow_control.h"
+#include "link_speed.h"
+#include "loss_watch.h"
+#include "motion_rate.h"
+#include "screen_delay.h"
+#include "stream_rate.h"
 #include "settings.h"
 #include "secure/uacrelay.h"
 
@@ -98,9 +109,11 @@ namespace pd
         void KeepRealScreensOffLoop();
         bool WatchRealScreensOff();
         void EndLayoutThread();
+        void PrepareWifi();
         void TagStreamForWifi();
         void Serve(); // streams and injects input until the session ends
         void StartInputThreads();
+        void StartPointerFeed();
         bool WaitOutSecureDesktop(Told &told);
         bool StreamLockScreen(Told reason, bool &streamed);
         void Teardown(); // always last: the threads end, the PC's screens and the virtual monitor are put back
@@ -115,7 +128,11 @@ namespace pd
         bool StartEncoder(UINT vendorId);
         bool DeviceLost() const; // the GPU was reset or its driver replaced: the device and all made on it are gone
         bool StreamLoop();       // true = rebuild the pipeline, false = session over
+        DesktopCapture::Result NextPicture(UINT timeoutMs, ID3D11Texture2D *tex, bool force, bool &fresh, uint64_t &changedUs);
         bool OnCaptureLost(uint64_t now);
+        bool SendBetweenFrames(uint64_t forUs, uint64_t &owedChangedUs);
+        void NoteChangedAreas();
+        bool SendEarlyChanges(ID3D11Texture2D *picture, uint64_t changedUs); // false = the connection is gone
         enum class Emit
         {
             Sent,
@@ -123,19 +140,37 @@ namespace pd
             SendFailed,
             NeedIdr
         };
-        Emit EmitFrame(bool &pendingIdr);
-        bool Heartbeat(uint64_t now); // pings the tablet; false = it stopped answering or the connection is gone
+        Emit EmitFrame(bool &pendingIdr, uint64_t changedUs = 0); // changedUs: when Windows drew what is new in it
+        bool Heartbeat(uint64_t now);                             // pings the tablet; false = it stopped answering or the connection is gone
         void RecvLoop();
         void OnFrameAck(const std::vector<uint8_t> &message, uint64_t now);
+        void OnArrived(uint64_t ptsUs, uint64_t now); // the tablet has this frame and those before it
         void OnPong(const std::vector<uint8_t> &message, uint64_t now);
+        void OnFrameShown(const std::vector<uint8_t> &message, uint64_t now);
         void OnSecureText(std::vector<uint8_t> &message);
         void InputLoop();
         bool Send(Msg type, const void *payload, uint32_t len);
         void SendError(ErrorCode code, const char *text);
         void SendNotice(const char *text); // shown on the tablet and as a tray warning; the session goes on
-        void SendLockState(bool frozen);   // tell a v5+ tablet whether the picture is frozen on the locked sign-in screen (offer the password box); sent only on change
-        void AdaptBitrate();
+        bool NeedsPassword() const;        // Windows waits for its password, and what the tablet's password box sends reaches it
+        void EndLockCapture();
+        void SendLockState(bool locked); // tell a v5+ tablet to show or hide its password box; sent only on change
+        uint64_t MostFramesInFlight() const;
+        bool WaitForAcks(uint64_t now);    // false = there is room for another frame at once
+        void AdaptBitrate(uint64_t now);   // once a second
+        void FollowSlowLink(uint64_t now); // before every frame
+        void FollowMotion(uint64_t now);   // before every frame
+        int WantedKbps(uint64_t now) const;
+        void ApplyRate(const char *why, uint64_t measuredUs, uint64_t blockedUs);
+        bool SetEncoderRate(int kbps);
+        int StreamFps() const { return rate_.Fps(fps_); } // fps_, or less while the link cannot carry that
         void ReportStatus(uint64_t now);
+        void MentionWeakLink();
+        void ConsiderUdp();                // once a second
+        void LeaveSilentUdp(uint64_t now); // before every frame
+        bool TcpFrameOnItsWay() const;
+        bool WaitForTcpFrames(uint64_t now); // true = some are still on their way: no frame may take the other way yet
+        bool SendFrame(bool key, bool overUdp, uint64_t ptsUs);
 
         Conn conn_;
         ClientHello hello_;
@@ -160,18 +195,41 @@ namespace pd
         uint64_t framesSent_ = 0;
         std::atomic<uint64_t> framesAcked_{0};
         std::mutex inflightMutex_;
-        std::deque<std::pair<uint64_t, uint64_t>> inflight_; // (ptsUs, sendUs)
-        std::condition_variable ackCv_;                      // with inflightMutex_: an ack arrived
+        struct SentFrame
+        {
+            uint64_t ptsUs, sentUs;
+            uint32_t bytes;
+            bool overTcp;
+        };
+        std::deque<SentFrame> inflight_;
+        std::condition_variable ackCv_; // with inflightMutex_: an ack arrived
         std::atomic<uint64_t> latencySumUs_{0};
         std::atomic<uint32_t> latencyCount_{0};
         std::atomic<uint32_t> lastLatencyUs_{0};
-        uint64_t minLatencyUs_ = UINT64_MAX;
-        uint64_t windowMinUs_ = UINT64_MAX;
-        int windowSeconds_ = 0;
+        ScreenDelay screenDelay_;             // Windows draws it -> the tablet shows it, as the tablet reports it
+        std::unique_ptr<EarlyChanges> early_; // null: the tablet cannot draw them
+        ScreenDelay patchDelay_, moveDelay_;  // the same for what goes ahead of the video
+        struct EarlyCount
+        {
+            uint32_t patched = 0, moved = 0; // pictures
+            uint64_t bytes = 0, us = 0;
+        } earlyThisSecond_;
+        std::vector<RECT> changedAreas_; // reused
+        std::vector<RECT> untold_;       // changed areas the tablet has not been told about ahead of a frame
+        bool untoldEverything_ = false;  // or nobody knows which
+        bool quietPicture_ = false;      // only small things changed last: more of them may go out between two frames
+        FlowControl flow_;
+        LinkSpeed linkSpeed_;
+        MotionRate motionRate_;
+        uint64_t motionRateSetUs_ = 0;
+        LossWatch lossWatch_;
+        std::unique_ptr<VideoUdp> videoUdp_; // null: not with this tablet, or not wanted
+        int udpSilences_ = 0;
         uint64_t blockedUsThisSecond_ = 0;
         uint32_t lastBlockedMs_ = 0;
         HANDLE qos_ = nullptr;
         uint32_t qosFlow_ = 0;
+        std::unique_ptr<QuietWifi> quietWifi_;
         std::thread recvThread_;
 
         // Input is injected on its own thread so a slow injection cannot delay the acks.
@@ -202,8 +260,11 @@ namespace pd
         CaptureTarget target_;
         ComPtr<ID3D11Device> device_;
         ComPtr<ID3D11DeviceContext> ctx_;
-        DesktopCapture capture_;
+        std::unique_ptr<PointerFeed> pointer_; // null: the tablet cannot draw the pointer, so it is in the picture
+        DesktopCapture capture_;               // after pointer_, which it uses
         std::unique_ptr<Encoder> encoder_;
+        EncodeFailures encodeFailures_;
+        std::unique_ptr<GpuPriority> gpuPriority_; // there whenever encoder_ is
         std::unique_ptr<InputInjector> input_;
         bool uacClickable_ = false;                // only-screen + elevated + opted in: the tablet may click UAC prompts
         bool lockControl_ = false;                 // elevated + opted in: the tablet may see and type into the locked sign-in screen
@@ -213,13 +274,16 @@ namespace pd
         bool pendingIdr_ = false;                  // session thread only: outlives StreamLoop, so a pipeline rebuild cannot lose a keyframe request
         Codec codec_ = CodecHEVC;
         int width_ = 0, height_ = 0, fps_ = 60;
-        int bitrateKbps_ = 0, maxBitrateKbps_ = 0;
+        int monitorHz_ = 60; // what the virtual monitor runs at: fps_, or faster (monitor_rate.h)
+        StreamRate rate_;
+        int weakLinkSeconds_ = 0;
+        bool weakLinkMentioned_ = false;
+        int bitrateKbps_ = 0, maxBitrateKbps_ = 0; // what the encoder is set to, and the most it may get
         bool configSent_ = false;
 
         uint64_t startUs_ = 0;
         uint64_t deadlineUs_ = 0;
         uint64_t minRttUs_ = UINT64_MAX;
-        int stableSeconds_ = 0;
         uint64_t adaptHoldUntilUs_ = 0; // no bitrate adaptation while the tablet restarts its decoder
         uint32_t framesThisSecond_ = 0;
         uint64_t bytesThisSecond_ = 0;

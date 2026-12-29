@@ -4,6 +4,7 @@
 // Runs on the UI thread, which waits on slow things (a menu, a UAC prompt, driver queries). No hot thread waits on it:
 // SetStatus takes one short lock and posts a message.
 #pragma once
+#include "encoder/game_queue.h"
 #include "micdriver.h"
 #include "net/adb.h"
 #include "net/discovery.h"
@@ -52,7 +53,9 @@ namespace pd
             Gamepad,
             Mic,
             RemoveMic,
-            Cable
+            Cable,
+            ShortGameQueue,
+            NormalGameQueue
         };
         enum class BalloonTopic
         {
@@ -95,6 +98,7 @@ namespace pd
         void ReportCableInstall();
         void ReportMicInstall();
         void ReportGamepadInstall();
+        void ReportGameQueue(bool succeeded);
         void FinishMonitorInstall(HWND hwnd, bool succeeded);
 
         void ScheduleUpdateCheck(HWND hwnd);
@@ -121,8 +125,9 @@ namespace pd
         ULONGLONG micBalloonShownAt_ = 0;
         ExitKind exit_ = ExitKind::Quit;
         bool monitorRemoved_ = false;
-        bool gpuRestartPending_ = false;       // the GPU choice changed while a tablet was connected: restart (to apply it) once it has left
-        std::atomic<int> setupIncomplete_{-1}; // -1 unknown (checked on a worker thread), 0 complete, 1 needs the admin run
+        bool gpuRestartPending_ = false;                        // the GPU choice changed while a tablet was connected: restart (to apply it) once it has left
+        std::atomic<GameQueue> gameQueue_{GameQueue::NoNvidia}; // read on a worker thread: loading the driver's settings takes a while
+        std::atomic<int> setupIncomplete_{-1};                  // -1 unknown (checked on a worker thread), 0 complete, 1 needs the admin run
     };
 
 } // namespace pd

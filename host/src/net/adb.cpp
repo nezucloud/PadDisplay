@@ -1,14 +1,16 @@
 // PadDisplay by Nezucloud. Copyright (c) 2026 Nezucloud.
 // SPDX-License-Identifier: MIT
 #include "adb.h"
+#include "adb_devices.h"
+#include "adb_server.h"
 #include "log.h"
 #include "childprocess.h"
 #include "protocol.h"
 #include "text.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
-#include <sstream>
 #include <vector>
 
 namespace pd
@@ -19,26 +21,21 @@ namespace pd
         constexpr DWORD kAdbTimeoutMs = 10000;
         constexpr DWORD kDevicePollMs = 2000;
         constexpr ULONGLONG kReapplyMs = 30000; // another adb client (e.g. scrcpy) may have restarted the server
+        constexpr ULONGLONG kLongestRetryMs = 30000;
+
+        struct Reverse
+        {
+            ULONGLONG nextTryMs = 0;
+            ULONGLONG retryMs = kDevicePollMs; // doubles while it keeps failing: each try starts a process
+            bool reported = false, ok = false;
+        };
 
         std::set<std::string> ReadyDevices(const std::wstring &adb)
         {
-            std::istringstream lines(RunCapture(adb + L" devices", kAdbTimeoutMs));
-            std::set<std::string> ready;
-            std::string line;
-            while (std::getline(lines, line))
-            {
-                auto tab = line.find('\t');
-                if (tab == std::string::npos)
-                    continue;
-                std::string serial = line.substr(0, tab), state = line.substr(tab + 1);
-                while (!state.empty() && (state.back() == '\r' || state.back() == ' '))
-                    state.pop_back();
-                if (state == "device")
-                    ready.insert(serial);
-                else if (state == "unauthorized")
-                    LOGI("adb: %s is unauthorized - accept the USB debugging prompt on the tablet", serial.c_str());
-            }
-            return ready;
+            const AdbDevices devices = CabledDevices(RunCapture(adb + L" devices", kAdbTimeoutMs));
+            for (const std::string &serial : devices.unauthorized)
+                LOGI("adb: %s is unauthorized - accept the USB debugging prompt on the tablet", serial.c_str());
+            return devices.ready;
         }
 
     } // namespace
@@ -86,25 +83,31 @@ namespace pd
     {
         const std::wstring quoted = L"\"" + adb_ + L"\"";
         const std::wstring spec = L"tcp:" + std::to_wstring(kTcpPort);
-        std::map<std::string, ULONGLONG> reversed; // serial -> when the reverse was last applied
+        std::map<std::string, Reverse> reverses; // by serial
+        AdbServer server;
         do
         {
             const std::set<std::string> ready = ReadyDevices(quoted);
-            std::erase_if(reversed, [&](const auto &entry)
+            std::erase_if(reverses, [&](const auto &entry)
                           { return ready.count(entry.first) == 0; });
             const ULONGLONG now = GetTickCount64();
             for (const std::string &serial : ready)
             {
-                auto it = reversed.find(serial);
-                if (it != reversed.end() && now - it->second < kReapplyMs)
+                Reverse &reverse = reverses[serial];
+                if (now < reverse.nextTryMs)
                     continue;
                 DWORD code = 1;
-                RunCapture(quoted + L" -s " + Widen(serial) + L" reverse " + spec + L" " + spec, kAdbTimeoutMs, &code);
-                if (it == reversed.end() || code != 0)
-                    LOGI("adb: reverse %s %s", serial.c_str(), code == 0 ? "ok" : "failed");
-                if (code == 0)
-                    reversed[serial] = now;
+                RunCapture(quoted + L" -s \"" + Widen(serial) + L"\" reverse " + spec + L" " + spec, kAdbTimeoutMs, &code);
+                const bool ok = code == 0;
+                if (!reverse.reported || reverse.ok != ok)
+                    LOGI("adb: reverse %s %s", serial.c_str(), ok ? "ok" : "failed (trying again quietly)");
+                reverse.reported = true;
+                reverse.ok = ok;
+                reverse.nextTryMs = now + (ok ? kReapplyMs : reverse.retryMs);
+                reverse.retryMs = ok ? kDevicePollMs : std::min(reverse.retryMs * 2, kLongestRetryMs);
             }
+            if (!ready.empty())
+                server.Hurry();
             devices_ = int(ready.size());
         } while (!stop_.WaitFor(kDevicePollMs));
     }

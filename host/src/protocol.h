@@ -17,6 +17,7 @@ namespace pd
     constexpr uint16_t kDiscoveryPort = 27184;
     constexpr uint32_t kHeaderSize = 5;
     constexpr uint32_t kMaxClientPayload = 64 * 1024;
+    constexpr uint32_t kPatchHeaderSize = 16; // of a Patch's payload, before the pixels
 
     enum class Msg : uint8_t
     {
@@ -33,8 +34,18 @@ namespace pd
         CamState = 0x0A,       // camera connection: u8 active. 1 = a PC app has the webcam open, so capture; 0 = nobody does, stop (v4)
         CamKeyframeReq = 0x0B, // camera connection: empty; the host could not decode, send an IDR (v4)
         MicState = 0x0C,       // microphone connection: u8 active. 1 = a PC app records from the virtual microphone, so capture; 0 = nobody does, stop (v4)
-        LockState = 0x0D,      // u8 frozen. 1 = the PC is locked / at the sign-in screen and the tablet cannot show it (the picture is
-                               // frozen), so offer the password box; 0 = streaming normally again. Only sent to a v5+ client (v5)
+        LockState = 0x0D,      // u8 locked. 1 = the PC is locked / at the sign-in screen and takes the password from the tablet, so show
+                               // the password box; 0 = signed in again. Only sent to a v5+ client (v5)
+        CursorShape = 0x0E,    // u8 slot (0..31), u16 width, u16 height, i16 hotX, i16 hotY, then B8G8R8A8 pixels, or none when the tablet
+                               // got this image into that slot before. Only to a client with HelloLocalPointer, which draws the pointer itself
+        CursorMove = 0x0F,     // u8 flags (bit0 = visible), i16 x, i16 y: the pointer's hot spot, in pixels of the video frame
+        Patch = 0x10,          // u64 ptsUs, u16 x, u16 y, u16 width, u16 height, then its pixels packed (patch_codec.h): a small change, ahead
+                               // of the Frame that also holds it. Only to a client with HelloPatches
+        Move = 0x11,           // u64 ptsUs, u16 x, u16 y, u16 width, u16 height, i16 dx, i16 dy, u8 patches, u64 needsPtsUs: this area
+                               // now shows what was at x - dx, y - dy (a scrolled page). So many patches follow with the rest, to be shown
+                               // with it, once a Frame at least that new is shown. Only to a client with HelloPatches
+        VideoKey = 0x12,       // u16 UDP port, 16 bytes key PC -> tablet, 16 bytes key tablet -> PC: frames may come by UDP from now on
+                               // (frame_pieces.h). Only to a client with HelloVideoUdp, over TLS
         // client -> host
         ClientHello = 0x81, // u16 version, u16 screenW, u16 screenH, u16 dpi, u8 codecMask,
                             // u8 maxTouch, u32 pin, u16 maxFps, [v3: u8 flags,] utf-8 device name
@@ -60,6 +71,9 @@ namespace pd
                             // locked sign-in screen. Honoured only over an encrypted (or USB) link and only when
                             // lock-screen control is on; the SYSTEM injector types it only onto the sign-in desktop (v5)
         Bye = 0x93,         // empty: the user disconnected on the tablet, so no reconnect is coming. Hosts before it ignore it
+        VideoPort = 0x95,   // u16 UDP port: the answer to VideoKey
+        FrameShown = 0x94,  // u64 ptsUs, u32 agoUs, u32 decodeUs, u32 displayUs, u8 flags (bit0 = really on the screen): how long
+                            // this Frame took on the tablet, a few times a second. For the host's numbers only. Hosts before it ignore it
     };
 
     enum Codec : uint8_t
@@ -78,11 +92,16 @@ namespace pd
     };
     // Choices made in the tablet app (v3). OnlyScreen: the PC's own screens are off while connected. Reconnects: the tablet says
     // Bye when the user disconnects and reconnects by itself after losing the link, so the host keeps the virtual monitor for it.
+    // Patches: the tablet can draw a Patch over its picture at once. VideoUdp: it can take frames by UDP too.
+    // LocalPointer: the tablet can draw the mouse pointer itself, so the host may leave it out of the picture and send CursorMove.
     enum HelloFlags : uint8_t
     {
         HelloGamingMode = 1,
         HelloOnlyScreen = 2,
-        HelloReconnects = 4
+        HelloReconnects = 4,
+        HelloLocalPointer = 8,
+        HelloPatches = 16,
+        HelloVideoUdp = 32
     };
     // HostClosed and Replaced end a session on purpose: a tablet must not reconnect after them.
     enum ErrorCode : uint8_t
@@ -139,6 +158,15 @@ namespace pd
     {
         SecureTextSubmit = 1
     }; // press Enter after the text (submit the password)
+    enum CursorMoveFlags : uint8_t
+    {
+        CursorVisible = 1
+    };
+    enum FrameShownFlags : uint8_t
+    {
+        ShownOnScreen = 1,
+        ShownPatch = 2 // the times are a Patch's, not a Frame's
+    }; // ShownOnScreen unset: the tablet cannot tell, the times end where the frame was handed to its display
     enum GamepadFlags : uint8_t
     {
         GamepadConnected = 1

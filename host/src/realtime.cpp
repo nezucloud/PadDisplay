@@ -38,13 +38,18 @@ namespace pd
 
     } // namespace
 
-    uint64_t NowUs()
+    uint64_t CounterToUs(int64_t qpc)
     {
         static LARGE_INTEGER freq = []
         { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
+        return uint64_t(qpc / freq.QuadPart * 1000000 + (qpc % freq.QuadPart) * 1000000 / freq.QuadPart);
+    }
+
+    uint64_t NowUs()
+    {
         LARGE_INTEGER c;
         QueryPerformanceCounter(&c);
-        return uint64_t(c.QuadPart / freq.QuadPart * 1000000 + (c.QuadPart % freq.QuadPart) * 1000000 / freq.QuadPart);
+        return CounterToUs(c.QuadPart);
     }
 
     void SleepUs(uint64_t us)

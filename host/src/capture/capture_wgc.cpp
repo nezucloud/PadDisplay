@@ -242,6 +242,7 @@ namespace pd
             if (content.Width != impl_->width || content.Height != impl_->height)
                 return Result::Lost; // the monitor changed mode
             ctx->CopyResource(dst, TextureOf(frame).Get());
+            frameDrawnUs_ = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(frame.SystemRelativeTime()).count()); // the same counter as NowUs
             return Result::Frame;
         }
         catch (winrt::hresult_error const &e)

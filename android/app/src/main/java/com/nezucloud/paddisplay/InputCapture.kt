@@ -30,6 +30,7 @@ class InputCapture(private val view: View, private val send: (ByteArray) -> Unit
 
     var mouseMode = false
     var deviceInput = true
+    var onMousePointer: () -> Unit = {} // a mouse connected to the tablet moved over the picture
 
     private val handler = Handler(Looper.getMainLooper())
     private val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
@@ -367,6 +368,7 @@ class InputCapture(private val view: View, private val send: (ByteArray) -> Unit
         }
         mouse(Protocol.MOUSE_MOVE, x, y)
         syncButtons(ev.buttonState) { mouse(it, x, y) }
+        onMousePointer()
         return true
     }
 

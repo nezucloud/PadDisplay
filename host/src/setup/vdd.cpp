@@ -1,6 +1,7 @@
 // PadDisplay by Nezucloud. Copyright (c) 2026 Nezucloud.
 // SPDX-License-Identifier: MIT
 #include "vdd.h"
+#include "vddmodes.h"
 #include "audio/cablesink.h"
 #include "display/display.h"
 #include "display/realscreens.h"
@@ -1333,34 +1334,27 @@ namespace pd
         if (!ReadFile(VddSettingsPath(), xml))
             return false;
 
-        std::string w = std::to_string(width), h = std::to_string(height), r = std::to_string(hz);
-        std::regex hasMode("<width>\\s*" + w + "\\s*</width>\\s*<height>\\s*" + h + "\\s*</height>");
-        std::regex hasRate("<g_refresh_rate>\\s*" + r + "\\s*</g_refresh_rate>");
-        if (!std::regex_search(xml, hasMode))
+        std::vector<VddSize> defaults, saved;
+        for (const auto &mode : kDefaultModes)
+            defaults.push_back({mode[0], mode[1]});
+        for (const DisplayMode &mode : SavedVirtualModes())
+            saved.push_back({mode.width, mode.height});
+        switch (AddVddMode(xml, {width, height}, hz, defaults, saved))
         {
-            size_t at = xml.find("</resolutions>");
-            if (at == std::string::npos)
-                return false;
-            xml.insert(at, "  <resolution>\n      <width>" + w + "</width>\n      <height>" + h +
-                               "</height>\n      <refresh_rate>60</refresh_rate>\n    </resolution>\n  ");
-            changed = true;
-        }
-        if (hz > 0 && !std::regex_search(xml, hasRate))
-        {
-            size_t at = xml.find("</global>");
-            if (at == std::string::npos)
-                return false;
-            xml.insert(at, "  <g_refresh_rate>" + r + "</g_refresh_rate>\n  ");
-            changed = true;
-        }
-        if (!changed)
+        case VddModeEdit::AlreadyThere:
             return true;
+        case VddModeEdit::Failed:
+            LOGI("vdd: no room for %dx%d@%d in vdd_settings.xml (%zu modes), or the file is not one PadDisplay knows", width, height, hz, CountVddModes(xml));
+            return false;
+        case VddModeEdit::Added:
+            break;
+        }
         if (!WriteFileAtomic(VddSettingsPath(), xml))
         {
             LOGI("vdd: cannot write %ls (%lu)", VddSettingsPath().c_str(), GetLastError());
-            changed = false;
             return false;
         }
+        changed = true;
         LOGI("vdd: added %dx%d@%d to vdd_settings.xml", width, height, hz);
         return ReloadDriver();
     }

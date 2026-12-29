@@ -59,8 +59,15 @@ namespace pd
             case Msg::FrameAck:
                 OnFrameAck(buf, now);
                 break;
+            case Msg::VideoPort:
+                if (videoUdp_ && buf.size() >= 2)
+                    videoUdp_->Connect(rd16(buf.data()));
+                break;
             case Msg::Pong:
                 OnPong(buf, now);
+                break;
+            case Msg::FrameShown:
+                OnFrameShown(buf, now);
                 break;
             case Msg::SecureText:
                 OnSecureText(buf);
@@ -80,21 +87,31 @@ namespace pd
     {
         if (message.size() < 8)
             return;
-        uint64_t pts = rd64(message.data());
+        OnArrived(rd64(message.data()), now);
+    }
+
+    void Session::OnArrived(uint64_t ptsUs, uint64_t now)
+    {
         {
             std::lock_guard lock(inflightMutex_);
-            while (!inflight_.empty() && inflight_.front().first < pts)
-                inflight_.pop_front();
-            if (!inflight_.empty() && inflight_.front().first == pts)
+            uint32_t bytes = 0;
+            uint64_t sentUs = 0;
+            while (!inflight_.empty() && inflight_.front().ptsUs <= ptsUs)
             {
-                uint32_t lat = uint32_t(std::min<uint64_t>(now - inflight_.front().second, UINT32_MAX));
+                bytes += inflight_.front().bytes;
+                sentUs = inflight_.front().sentUs;
                 inflight_.pop_front();
-                lastLatencyUs_ = lat;
-                latencySumUs_ += lat;
-                ++latencyCount_;
+                ++framesAcked_;
             }
-            ++framesAcked_;
+            if (bytes == 0)
+                return; // known already
+            const uint32_t lat = uint32_t(std::min<uint64_t>(now - sentUs, UINT32_MAX));
+            linkSpeed_.OnAck(bytes, sentUs, now, flow_.ShortestRttUs());
+            lastLatencyUs_ = lat;
+            latencySumUs_ += lat;
+            ++latencyCount_;
         }
+        screenDelay_.Arrived(ptsUs, now);
         ackCv_.notify_one(); // the capture thread may be waiting for room to send
     }
 
@@ -109,6 +126,19 @@ namespace pd
         lastRttUs_ = rtt;
         rttSumUs_ += rtt;
         ++rttCount_;
+        flow_.OnRtt(rtt, now);
+    }
+
+    void Session::OnFrameShown(const std::vector<uint8_t> &message, uint64_t now)
+    {
+        if (message.size() < 21)
+            return;
+        const uint8_t *p = message.data();
+        const FrameShownReport report{rd64(p), rd32(p + 8), rd32(p + 12), rd32(p + 16), (p[20] & ShownOnScreen) != 0};
+        if (!(p[20] & ShownPatch))
+            return screenDelay_.Shown(report, now, lastRttUs_);
+        patchDelay_.Shown(report, now, lastRttUs_); // it is known to one of the two
+        moveDelay_.Shown(report, now, lastRttUs_);
     }
 
     // A password typed into a box on the tablet, to be typed into the locked sign-in screen (the workaround for when the tablet

@@ -6,7 +6,9 @@ PadDisplay by Nezucloud includes or uses the following third-party components. E
 |---|---|---|---|
 | [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MikeTheTech / VirtualDrivers), v11.30.4.434, signed by SignPath Foundation | The virtual monitor (IddCx driver). Redistributed unmodified | MIT | `host/driver/vdd/` (license: `host/driver/vdd/LICENSE`) |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) (NVIDIA Video Codec SDK headers, tag n13.0.19.0) | NVENC API definitions | MIT (header notice) | `host/third_party/nv-codec-headers/` |
-| [NVAPI SDK](https://github.com/NVIDIA/nvapi) | Headers and `nvapi64.lib`, for the "prefer maximum performance" driver profile | MIT | `host/third_party/nvapi/` (license: `host/third_party/nvapi/License.txt`) |
+| [NVAPI SDK](https://github.com/NVIDIA/nvapi) | Headers and `nvapi64.lib`, for the "prefer maximum performance" driver profile and the low latency mode for games | MIT | `host/third_party/nvapi/` (license: `host/third_party/nvapi/License.txt`) |
+| [Intel Video Processing Library (oneVPL)](https://github.com/intel/libvpl) headers, v2.18.0, commit `614c133`, unmodified | Quick Sync API definitions | MIT | `host/third_party/libvpl/` (license: `host/third_party/libvpl/LICENSE`) |
+| [Advanced Media Framework (AMF)](https://github.com/GPUOpen-LibrariesAndSDKs/AMF) headers, v1.5.3, commit `57ee0cf`, only the needed ones, unmodified | AMD encoder API definitions | MIT | `host/third_party/amf/` (license: `host/third_party/amf/LICENSE.txt`) |
 | [ViGEmClient](https://github.com/nefarius/ViGEmClient) (Nefarius Software Solutions), commit `b66d02d` (after v1.21.222.0), source unmodified | Talks to the ViGEmBus driver to create virtual Xbox 360 controllers | MIT | `host/third_party/ViGEmClient/` (license: `host/third_party/ViGEmClient/LICENSE`) |
 | [ViGEmBus](https://github.com/nefarius/ViGEmBus) (Nefarius Software Solutions), v1.22.0 (the final release), installer `ViGEmBus_1.22.0_x64_x86_arm64.exe`, SHA-256 `89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a`, signed by Nefarius Software Solutions e.U. | The virtual Xbox 360 controller bus driver. Redistributed unmodified; installed silently by the admin setup step after its hash and signature are checked | BSD-3-Clause | `host/driver/vigem/` (license: `host/driver/vigem/LICENSE`) |
 | [Windows Camera samples, VirtualCamera](https://github.com/microsoft/Windows-Camera/tree/master/Samples/VirtualCamera) (Microsoft) | The structure of the virtual camera's media source (stream, source and activation contract for the Windows 11 Frame Server), rewritten without WIL and C++/WinRT. No source file is copied as is | MIT | `host/camera/camera.cpp` (credited in its header) |
@@ -19,11 +21,11 @@ PadDisplay by Nezucloud includes or uses the following third-party components. E
 
 The following are **not** bundled but are used at run time if present:
 - **Android Debug Bridge (adb)** from Google's Android SDK Platform-Tools, for USB mode.
-- **NVIDIA and Windows system components**: the NVENC driver (`nvEncodeAPI64.dll`), `nvapi64.dll`, Media Foundation, DXGI/Direct3D 11.
+- **Graphics driver and Windows components**: NVIDIA's `nvEncodeAPI64.dll` and `nvapi64.dll`, Intel's oneVPL runtime (`libmfx64-gen.dll`), AMD's `amfrt64.dll`, Media Foundation, DXGI/Direct3D 11.
 
 ## Trademarks
 
-NVIDIA, NVENC and GeForce are trademarks of NVIDIA Corporation. Windows and DirectX are trademarks of Microsoft Corporation. Android is a trademark of Google LLC. Huawei, MatePad and HarmonyOS are trademarks of Huawei Technologies Co., Ltd. Snapdragon and Adreno are trademarks of Qualcomm Incorporated. MediaTek is a trademark of MediaTek Inc. Mali is a trademark of Arm Limited. They are used here only to describe compatibility. This project is not affiliated with, endorsed by, or sponsored by any of these companies.
+NVIDIA, NVENC and GeForce are trademarks of NVIDIA Corporation. Intel is a trademark of Intel Corporation. AMD is a trademark of Advanced Micro Devices, Inc. Windows and DirectX are trademarks of Microsoft Corporation. Android is a trademark of Google LLC. Huawei, MatePad and HarmonyOS are trademarks of Huawei Technologies Co., Ltd. Snapdragon and Adreno are trademarks of Qualcomm Incorporated. MediaTek is a trademark of MediaTek Inc. Mali is a trademark of Arm Limited. They are used here only to describe compatibility. This project is not affiliated with, endorsed by, or sponsored by any of these companies.
 
 "PadDisplay by Nezucloud" is an independent open-source project. It is **not related** to the iPadOS app "PadDisplay" by treastrain / Ryoga Tanaka.
 

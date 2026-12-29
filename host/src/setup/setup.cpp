@@ -198,6 +198,10 @@ namespace pd
 
     bool AddedByPadDisplay(const wchar_t *component) { return ReadRecord(component) == L"1"; }
 
+    void SaveSetupRecord(const wchar_t *name, const std::wstring &text) { WriteRecord(name, text); }
+
+    std::wstring SetupRecord(const wchar_t *name) { return ReadRecord(name); }
+
     void ForgetSetupRecords()
     {
         HKEY key = nullptr;

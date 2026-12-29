@@ -57,6 +57,15 @@ class ProtocolTest {
         assertEquals("pä", ByteArray(p.remaining()).also { p.get(it) }.toString(Charsets.UTF_8))
     }
 
+    @Test
+    fun `a frame report carries its times in microseconds`() {
+        val p = payload(Protocol.frameShown(ptsUs = 1L shl 40, agoUs = 2, decodeUs = 7000, displayUs = 9000, flags = Protocol.SHOWN_ON_SCREEN))
+        assertEquals(1L shl 40, p.getLong())
+        assertEquals(listOf(2, 7000, 9000), List(3) { p.getInt() })
+        assertEquals(Protocol.SHOWN_ON_SCREEN, p.get().toInt())
+        assertEquals("the host reads exactly this much", 0, p.remaining())
+    }
+
     // CLAUDE.md: protocol.h and Protocol.kt change together. Tests run in android/app.
     private val header = File("../../host/src/protocol.h").readText()
 

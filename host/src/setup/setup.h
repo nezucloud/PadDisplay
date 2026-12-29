@@ -15,6 +15,11 @@ namespace pd
     inline constexpr wchar_t kAddedCable[] = L"AddedVBCable";
     void MarkAddedByPadDisplay(const wchar_t *component, bool added);
     bool AddedByPadDisplay(const wchar_t *component);
+    // What the NVIDIA driver allowed games to queue before PadDisplay shortened it. kDriverDefault = nobody had chosen anything.
+    inline constexpr wchar_t kGameQueueBefore[] = L"GameQueueBefore";
+    inline constexpr wchar_t kDriverDefault[] = L"default";
+    void SaveSetupRecord(const wchar_t *name, const std::wstring &text); // needs administrator rights; empty text removes it
+    std::wstring SetupRecord(const wchar_t *name);
     // Needs administrator rights. Removes HKLM\SOFTWARE\PadDisplay once nothing is recorded in it any more.
     void ForgetSetupRecords();
 

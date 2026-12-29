@@ -34,7 +34,12 @@ The host may send another `HostHello`, followed by a new `Config`, at any time, 
 | 0x05 | Error | u8 code (1 bad PIN, 2 version, 3 no display, 4 encoder, 6 locked out after too many wrong PINs, 7 the PC only accepts encrypted connections, 8 PadDisplay was closed on the PC, 9 another tablet took over the PC), UTF-8 text. After 8 and 9 a client must not reconnect (see *Ending a session and reconnecting*) |
 | 0x08 | Rumble | u8 controller index, u8 largeMotor, u8 smallMotor (0–255, 0 = off). The level holds until the next `Rumble` for that controller (v3) |
 | 0x09 | Notice | UTF-8 text for the tablet to show. The session goes on. Used when a game controller cannot be created on the PC (v3) |
-| 0x0D | LockState | u8 frozen: 1 = the PC is locked / at the sign-in screen and the tablet can't show it (the picture is frozen), so the tablet offers its password box; 0 = streaming normally again, hide it. Sent only on a change, and only to a v5+ client (v5) |
+| 0x0D | LockState | u8 locked: 1 = the PC is locked / at the sign-in screen and takes the password from the tablet, so the tablet shows its password box; 0 = signed in again, hide it. Sent only on a change, and only to a v5+ client (v5) |
+| 0x0E | CursorShape | u8 slot (0–31), u16 width, u16 height, i16 hotX, i16 hotY, then width × height B8G8R8A8 pixels (straight alpha), or none when the client got this image into that slot before. See *The mouse pointer* below |
+| 0x0F | CursorMove | u8 flags (bit0 = visible), i16 x, i16 y: where the pointer's hot spot is, in pixels of the video frame |
+| 0x10 | Patch | u64 ptsUs, u16 x, u16 y, u16 width, u16 height (pixels of the video frame), then those pixels packed. A small change, sent ahead of the `Frame` that also holds it. See *Changes ahead of the video* below |
+| 0x11 | Move | u64 ptsUs, u16 x, u16 y, u16 width, u16 height, i16 dx, i16 dy, u8 patches, u64 needsPtsUs: this area now shows what was at x − dx, y − dy (a scrolled page). `patches` `Patch` messages with the same ptsUs follow, and are to be shown together with it. It builds on a picture that came as video only, so it must wait until a `Frame` with a ptsUs of at least `needsPtsUs` is shown |
+| 0x12 | VideoKey | u16 UDP port of the host, 16 bytes key host → client, 16 bytes key client → host. `Frame`s may come by UDP from now on. Sent only over TLS, to a client that set hello bit5. See *Video over UDP* below |
 
 The stream has no B-frames and an infinite GOP, so IDRs are sent only on request. After any decode problem the client sends `KeyframeReq`.
 
@@ -55,12 +60,17 @@ The stream has no B-frames and an infinite GOP, so IDRs are sent only on request
 | 0x8C | Gamepad | u8 index (0–3), u8 flags (bit0 = connected), u16 buttons, u8 leftTrigger, u8 rightTrigger, i16 leftX, i16 leftY, i16 rightX, i16 rightY (v3). See *Game controllers* below |
 | 0x92 | SecureText | u8 flags (bit0 = press Enter after), then utf-8 text (v5). The Windows password, typed into a box on the tablet, to be typed into the **locked sign-in screen**. The host honours it only over an encrypted (TLS) or USB link and only when lock-screen control is on; the SYSTEM helper types it only while the sign-in (Winlogon) desktop is the input desktop, so it can never reach a normal app. See *Typing the sign-in password* below |
 | 0x93 | Bye | empty. The user disconnected on purpose, so the host need not keep the virtual monitor for a reconnect. Sent last, right before the client closes the connection. Hosts that predate it ignore it |
+| 0x94 | FrameShown | u64 ptsUs of a `Frame`, u32 agoUs (how long before this message it was shown), u32 decodeUs, u32 displayUs (from decoded to shown), u8 flags (bit0 = the times end on the screen; else the tablet cannot tell, and they end where the frame was handed to its display; bit1 = the times are those of a `Patch` or `Move`, not of a `Frame`). See *Measuring the delay* below. Hosts that predate it ignore it |
+| 0x95 | VideoPort | u16 UDP port of the client: the answer to `VideoKey`. A client that cannot do it sends nothing, and the video stays on TCP |
 
 ## Hello flags (v3)
 A v3 `ClientHello` has one more byte before the device name, with the choices made in the tablet app. v1 and v2 hellos don't have it.
 - **bit0, gaming mode:** the host asks Windows for realtime GPU scheduling, so a game that uses the whole GPU can't starve capture and encoding. For older clients the host uses `gamingMode` from `settings.ini` instead.
 - **bit1, only screen:** once the virtual monitor is attached, the host makes it the PC's only active display, so the PC's own screens go dark. When the session ends they come back. The host applies this without saving it in Windows' display database, so after a crash or a restart Windows returns to the stored setup by itself. If it can't be applied, the host sends a `Notice` and the tablet stays an extra screen.
 - **bit2, reconnects:** the client sends `Bye` when the user disconnects, and connects again by itself (with the same `ClientHello`) after losing the connection. The host then keeps the virtual monitor for it a while. Hosts that predate it ignore the bit.
+- **bit3, local pointer:** the client can draw the PC's mouse pointer itself, so the host may leave it out of the picture and send `CursorShape` and `CursorMove` (see *The mouse pointer*). Hosts that predate it ignore the bit and draw the pointer into the picture.
+- **bit4, patches:** the client can draw on the visible picture at once, so the host sends small changes and scrolling ahead of the video as `Patch` and `Move` (see *Changes ahead of the video*). Hosts that predate it ignore the bit.
+- **bit5, video over UDP:** the client can take frames by UDP too (see *Video over UDP*). Hosts that predate it ignore the bit.
 
 ## Ending a session and reconnecting
 - **The user disconnects:** the client sends `Bye` and closes the connection. The host switches the virtual monitor off at once (`monitorOnlyWhileConnected`).
@@ -138,16 +148,56 @@ To use the tablet's camera as a PC webcam, the tablet opens a connection and sen
 `Notice` on these connections is not tied to `Gamepad`: they belong to the microphone or camera connection only.
 
 ## Typing the sign-in password (v5)
-When the PC is locked (a mid-session lock, or the sign-in screen after a boot/restart), a normal process cannot capture the secure desktop, so the tablet may not be able to *show* it. As a fallback, the tablet can show its own password box and send what the user types as `SecureText`; the PC types it into the sign-in field.
+When the PC is locked (a mid-session lock, or the sign-in screen after a boot/restart), a normal process cannot capture the secure desktop, so the tablet may not be able to *show* it, and a tablet without a keyboard could not type into it anyway. So the tablet shows its own password box and sends what the user types as `SecureText`; the PC types it into the sign-in field.
 
 - **Transport:** only over an **encrypted** Wi-Fi link (TLS) or a **USB** cable. A plain Wi-Fi link is refused with a `Notice` and the text is dropped — the password never crosses the network in the clear.
-- **Gate:** honoured only when the PC's **lock-screen control** setting is on. The actual injection is done by the SYSTEM helper (`uacrelay`), which types only while the **sign-in (Winlogon) desktop** is the input desktop, so the text can never land in a normal app, even if it arrives at the wrong moment.
+- **Gate:** honoured only when the PC's **lock-screen control** setting is on. The actual injection is done by the SYSTEM helper (`uacrelay`), which types only while the **sign-in (Winlogon) desktop** is the input desktop, so the text can never land in a normal app, even if it arrives at the wrong moment. Windows covers a locked sign-in screen with a clock first; the helper clicks that away before it types.
 - **Encoding:** each UTF-16 code unit is injected with `KEYEVENTF_UNICODE` (independent of the PC's keyboard layout, so any character types correctly), then Enter when bit0 of the flags is set.
 - **Handling:** the text is never written to any log, and the host wipes its copy as soon as it is handed to the helper. The tablet clears its box after sending.
-- **When it is offered:** the tablet shows the password box only while the host has sent `LockState` 1 (the PC is locked and the picture is frozen because the tablet can't show that screen) — not during normal use, and not while the lock screen itself is streaming.
+- **When it is offered:** the tablet shows the password box only while the host has sent `LockState` 1 (the PC is locked and its lock-screen control is on), from the first moment of a connection to a locked PC, with whatever picture arrives behind it. Hosts up to 0.4.3 sent it only while they could not show the sign-in screen. The box stays until the host sends `LockState` 0 or the connection ends; the user cannot close it, only leave the PC with Back.
+
+## The mouse pointer
+A pointer drawn into the picture moves only as fast as frames are captured, encoded, sent and decoded. For a client that set hello bit3 the host leaves it out and sends where it is; the client draws it on top of the picture, so it moves at the tablet's next refresh after the message arrives. A moving pointer alone then costs a few bytes instead of video frames.
+- **Place:** `CursorMove` is sent when the pointer moves, appears or disappears, at most twice per refresh of the tablet, and always with the newest place. It is *not visible* while the pointer is on another monitor, hidden by a program, or hidden by Windows because the screen is being touched; x and y are 0 then.
+- **Image:** `CursorShape` carries a new image once, and selects one the client holds already by its slot alone (a busy circle is a new image 30 times a second). The client keeps 32 slots for the length of the connection; the host decides which one a new image replaces. The host always sends a `CursorShape` before the first visible `CursorMove`.
+- **Text cursors** invert what is under them, which the client cannot do on top of a video: the host turns inverting pixels black with a white edge.
+- **In the picture after all:** the host draws the pointer into the frames, and keeps `CursorMove` at *not visible*, where it cannot leave it out: with Windows.Graphics.Capture, on the lock screen, and with `localPointer=0`.
+- **A mouse connected to the tablet:** while it moves, the app gives Android's own pointer the PC's image and hides its copy, so the pointer follows the hand without the network in between.
+
+## Changes ahead of the video
+A video codec needs some milliseconds at each end however little changed. For a client that set hello bit4 the host sends a small change (typed text, a blinking cursor, a button) as `Patch`, and a scrolled page as `Move` with a `Patch` for what came into view. A client sets that bit only when it can put pixels on the screen without waiting for its display's next picture.
+- **The video stays the truth.** A `Frame` with that ptsUs or a later one follows and holds the same change, so a client may ignore both messages. A client must keep a patch on top of `Frame`s older than the patch, or the change would disappear again until its own frame arrives. Frames can come by UDP and overtake these messages: a patch or move that is not newer than the shown `Frame` must be ignored, or a scrolled page would move twice. The times start again with every connection.
+- **When:** at most 4 areas and about 6% of the picture at a time; everything else is the video's alone. No `Move` is sent while the pointer is drawn into the picture (it would move along). Neither is sent with Windows.Graphics.Capture, while the link is too slow for the full frame rate, or with `instantPatches=0`.
+- **Packed pixels** are lossless, row by row from the top left, without alpha. The pixel before the first is black, and a table of 64 colours starts black; a colour's slot is (3r + 5g + 7b) mod 64. Each step starts with one byte:
+
+| byte | meaning |
+|---|---|
+| 0x00–0x3F | the colour in that slot of the table |
+| 0x40–0x7F | the colour before, changed by r, g, b of −2 to 1: two bits each, plus 2, red highest |
+| 0x80–0xBF | the colour before, changed by g = low six bits − 32; the next byte holds r − g + 8 in its high and b − g + 8 in its low half |
+| 0xC0–0xFD | the colour before, repeated (low six bits + 1) times |
+| 0xFE | a new colour: r, g, b in the next three bytes |
+| 0xFF | (next byte + 1) pixels are the same as in the row above |
+
+The three kinds that make a new colour (0x40–0xBF and 0xFE) put it into its slot. "The colour before" is the pixel to the left, or the last one of the row above. A repeat, or a copy from above, never goes past the end of its row.
+
+## Video over UDP
+TCP holds back everything behind a lost packet until that packet was sent again, and slows down besides. So when a Wi-Fi link keeps losing packets, the host offers the client a second way for the video. Everything else stays on the TLS connection, and so do keyframes and `Config`: nothing before a keyframe matters any more, so that is where the video can change its way.
+- **Offer:** the host sends `VideoKey`, and the client opens a UDP socket and answers `VideoPort`. The host sends first, so the PC's firewall needs no opening. Both sides talk only to the other's address and port. The host uses this way after the client's first answer, and never otherwise.
+- **Datagram**, at most 1350 bytes: u64 number (from 1, rising by 1), then AES-128-GCM of the content with its 16 byte tag behind it. The nonce is 4 zero bytes and the number. Each direction has its own key, made for this connection. The host drops a number that is not higher than the last. For the client a repeated piece changes nothing.
+- **Content, host → client:** u16 epoch, u32 frame, u16 piece, u16 pieces, then up to 1316 bytes of the frame, which is a whole `Frame` payload cut into pieces. All but the last piece are full. `pieces` = 0 asks for a report.
+- **Epoch and frame:** the epoch is 0 at `VideoKey` and rises by one with every keyframe sent over TCP. Frames are numbered from 0 in each. A client ignores other epochs than its own.
+- **Content, client → host (report):** u16 epoch, u32 the number of frames that have arrived whole, then for each missing piece u32 frame, u16 piece (0xFFFF = the whole frame). It takes the place of `FrameAck`, and is sent when a frame is whole, when something is missing, and when a piece comes twice.
+- **Lost pieces:** the client asks at once for a piece that later ones have passed, and for the last pieces of a frame after a short silence (3 ms, or four times the usual gap between pieces on a slow link). From the second question on it waits twice as long each time, and the host does not send a piece again while its last repeat can still be on its way: on a link that is only slow, repeats would make it slower. The host sends its newest piece again when a report is overdue. A client gives frames to its decoder whole and in order.
+- **Changing over:** the host sends a frame by UDP only when no frame is on its way over TCP. If nothing arrives over UDP for half a second while TCP works, it sends a keyframe over TCP, and after three times stays there.
+
+## Measuring the delay
+About ten times a second the client reports one frame with `FrameShown`. The host knows when Windows drew that frame and when the report arrived; it takes off `agoUs` and half a round trip, so no clock has to be shared. The result is in the host's stats line: *to screen X ms* from Windows drawing a frame to the tablet showing it, or *to tablet's display* where Android does not say when a frame was shown.
 
 ## Flow control (v2)
-The client acknowledges **every** `Frame`. The host stops encoding while `maxFramesInFlight` frames (default 3) are unacknowledged. Desktop updates made meanwhile are not lost; Desktop Duplication coalesces them into the next frame. This bounds queueing in the network to a few frames: over a slow link the frame rate drops instead of the delay growing. Adaptive bitrate uses the time spent waiting for acks and each frame's send-to-ack time.
+The client acknowledges **every** `Frame`. The host stops encoding while too many frames are unacknowledged. How many is too many follows the link (`autoFramesInFlight`): the shortest round trip of the last 30 to 60 seconds in frames, plus 2, between 2 and 12. A near link holds no stale frame, and a far one is not limited to a few frames per round trip. With `autoFramesInFlight=0` it is always `maxFramesInFlight` (default 3). Desktop updates made meanwhile are not lost; Desktop Duplication coalesces them into the next frame. This bounds queueing in the network to a few frames: over a slow link the frame rate drops instead of the delay growing. Adaptive bitrate lowers the rate when frames take longer from sending to ack than they did at their best; waiting for acks alone does not count, as on a far link the acks are simply far.
+
+The gaps between acks also tell how fast the link is. When a frame comes late, the host goes at once to 70% of what the link delivered, rather than lower in steps while a queue stands. It rises again in small steps after clear seconds. Below `minBitrateMbps` the encoder's bitrate stays there and the host sends fewer frames a second instead, down to a third.
 
 v1 clients (no acks) are still accepted, but they only get RTT-based bitrate adaptation, which can let seconds of video queue up on Wi-Fi.
 
@@ -157,7 +207,7 @@ v1 clients (no acks) are still accepted, but they only get RTT-based bitrate ada
 - **v3:** `Key`, `MouseRel`, `Gamepad`, more `Mouse` buttons, `Rumble`, `Notice`, and the flags byte in `ClientHello`.
 - **v4:** the microphone and camera connections: `MicHello`, `MicData`, `CamHello`, `CamConfig`, `CamFrame`, `CamState`, `CamKeyframeReq`. Nothing in the screen stream changed. A tablet app that sends version 4 needs a host of version 4 or later.
 - **v5:** `SecureText` (type the Windows password into the locked sign-in screen) and `LockState` (the host tells the tablet when the picture is frozen on that screen, so the box is offered only then). Older clients never send `SecureText` and ignore `LockState`, which the host sends only to a v5+ client. Nothing else changed.
-- **Since v5, with no new version number** (old peers simply ignore them): `Bye`, `ClientHello` flag bit2, and `Error` codes 8 and 9.
+- **Since v5, with no new version number** (old peers simply ignore them): `Bye`, `ClientHello` flag bit2, `Error` codes 8 and 9, `FrameShown`, `ClientHello` flag bit3 with `CursorShape` and `CursorMove`, flag bit4 with `Patch` and `Move`, and flag bit5 with `VideoKey` and `VideoPort`. The host sends these messages only to a client that set the flag.
 
 A host accepts every client version up to its own, and rejects a newer one with error code 2. It only sends `Rumble` or `Notice` to a client that has sent `Gamepad`.
 

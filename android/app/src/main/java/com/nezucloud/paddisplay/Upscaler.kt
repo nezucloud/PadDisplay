@@ -147,10 +147,6 @@ class Upscaler(context: Context, outSurface: Surface) {
         return value[0]
     }
 
-    // Snapdragon's GSR shader, with the changes Mali needs listed in its header.
-    private fun gsrShader(context: Context): String =
-        context.assets.open("sgsr1_shader_mobile.frag").bufferedReader().use { it.readText() }
-
     // The decoded frame (an external, often YUV texture) is copied into an RGBA texture at the stream's size first:
     // textureGather does not work on external textures. The copy is cheap at the lower resolution.
     private fun allocateFrame(width: Int, height: Int) {
@@ -289,11 +285,15 @@ class Upscaler(context: Context, outSurface: Surface) {
         return shader
     }
 
-    private companion object {
-        const val TAG = "PadUpscale"
+    companion object {
+        private const val TAG = "PadUpscale"
+
+        /** Snapdragon's GSR shader, with the changes Mali needs listed in its header. */
+        fun gsrShader(context: Context): String =
+            context.assets.open("sgsr1_shader_mobile.frag").bufferedReader().use { it.readText() }
 
         // A full-screen quad from gl_VertexID alone: no vertex buffer to set up or bind per frame.
-        const val QUAD_VS = """#version 310 es
+        private const val QUAD_VS = """#version 310 es
 layout(location = 0) out highp vec4 in_TEXCOORD0;
 void main() {
     vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
@@ -302,7 +302,7 @@ void main() {
 }
 """
 
-        const val COPY_VS = """#version 310 es
+        private const val COPY_VS = """#version 310 es
 uniform mat4 texMatrix;
 out highp vec2 uv;
 void main() {
@@ -312,7 +312,7 @@ void main() {
 }
 """
 
-        const val COPY_FS = """#version 310 es
+        private const val COPY_FS = """#version 310 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision mediump float;
 uniform samplerExternalOES frame;

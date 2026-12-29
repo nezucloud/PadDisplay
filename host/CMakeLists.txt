@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(PadDisplayHost VERSION 0.4.3 LANGUAGES CXX RC)
+project(PadDisplayHost VERSION 0.5.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,14 +28,26 @@ add_executable(PadDisplay WIN32
     src/capture/adapters.cpp
     src/capture/capture.cpp
     src/capture/cursor_overlay.cpp
+    src/capture/pointer_shape.cpp
+    src/capture/pointer_feed.cpp
     src/capture/capture_wgc.cpp
     src/capture/lockcapture.cpp
     src/encoder/encoder_nvenc.cpp
     src/encoder/encoder_mf.cpp
+    src/encoder/encoder_intel.cpp
+    src/encoder/encoder_amd.cpp
+    src/encoder/intel_runtime.cpp
+    src/encoder/nv12_converter.cpp
     src/net/net.cpp
+    src/net/quiet_wifi.cpp
+    src/net/aes_gcm.cpp
+    src/net/frame_pieces.cpp
+    src/net/video_udp.cpp
     src/net/tls.cpp
     src/net/discovery.cpp
     src/net/adb.cpp
+    src/net/adb_devices.cpp
+    src/net/adb_server.cpp
     src/childprocess.cpp
     src/input/input.cpp
     src/input/gamepad.cpp
@@ -45,9 +57,26 @@ add_executable(PadDisplay WIN32
     src/session/server.cpp
     src/session/monitor_off.cpp
     src/session/parameter_sets.cpp
+    src/session/screen_delay.cpp
+    src/session/flow_control.cpp
+    src/session/link_speed.cpp
+    src/session/loss_watch.cpp
+    src/session/motion_rate.cpp
+    src/capture/patch_area.cpp
+    src/capture/patch_maker.cpp
+    src/capture/early_changes.cpp
+    src/capture/scroll_finder.cpp
+    src/encoder/patch_codec.cpp
+    src/session/stream_rate.cpp
+    src/session/monitor_rate.cpp
     src/setup/vdd.cpp
+    src/setup/vddmodes.cpp
+    src/encoder/game_queue.cpp
     src/encoder/gpu_profile.cpp
+    src/encoder/nvidia_settings.cpp
     src/encoder/gpu_select.cpp
+    src/encoder/gpu_pressure.cpp
+    src/encoder/gpu_priority.cpp
     src/audio/audio.cpp
     src/audio/audiomix.cpp
     src/audio/cablesink.cpp
@@ -62,6 +91,7 @@ add_executable(PadDisplay WIN32
     src/camera/camsink.cpp
     src/camera/vcam.cpp
     src/secure/uacrelay.cpp
+    src/secure/lock_curtain.cpp
     src/secure/service.cpp
     src/update/release_feed.cpp
     src/update/update_worker.cpp
@@ -79,6 +109,7 @@ target_compile_options(ViGEmClient PRIVATE /W0)
 target_link_libraries(ViGEmClient PUBLIC setupapi)
 
 target_include_directories(PadDisplay PRIVATE src third_party/nv-codec-headers/include third_party/nvapi)
+target_include_directories(PadDisplay SYSTEM PRIVATE third_party/libvpl third_party/amf)
 target_compile_definitions(PadDisplay PRIVATE
     UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000006
@@ -112,19 +143,37 @@ add_executable(audiomix_test EXCLUDE_FROM_ALL tests/audiomix_test.cpp src/audio/
 add_executable(jitterbuffer_test EXCLUDE_FROM_ALL tests/jitterbuffer_test.cpp src/audio/jitterbuffer.cpp)
 add_executable(cammailbox_test EXCLUDE_FROM_ALL tests/cammailbox_test.cpp src/camera/cammailbox.cpp)
 add_executable(settings_test EXCLUDE_FROM_ALL tests/settings_test.cpp src/settings.cpp)
+add_executable(adb_devices_test EXCLUDE_FROM_ALL tests/adb_devices_test.cpp src/net/adb_devices.cpp)
 add_executable(gpu_select_test EXCLUDE_FROM_ALL tests/gpu_select_test.cpp src/encoder/gpu_select.cpp)
 target_link_libraries(gpu_select_test PRIVATE dxgi)
 add_executable(realtime_test EXCLUDE_FROM_ALL tests/realtime_test.cpp src/realtime.cpp src/log.cpp)
 target_link_libraries(realtime_test PRIVATE avrt)
 add_executable(childprocess_test EXCLUDE_FROM_ALL tests/childprocess_test.cpp src/childprocess.cpp)
-add_executable(cursorshape_test EXCLUDE_FROM_ALL tests/cursorshape_test.cpp src/capture/cursor_overlay.cpp src/log.cpp)
+add_executable(cursorshape_test EXCLUDE_FROM_ALL tests/cursorshape_test.cpp src/capture/cursor_overlay.cpp src/capture/pointer_shape.cpp src/log.cpp)
 target_link_libraries(cursorshape_test PRIVATE d3dcompiler)
 add_executable(parameter_sets_test EXCLUDE_FROM_ALL tests/parameter_sets_test.cpp src/session/parameter_sets.cpp)
 add_executable(camframe_test EXCLUDE_FROM_ALL tests/camframe_test.cpp camera/frame_reader.cpp)
 target_include_directories(camframe_test PRIVATE camera)
 add_executable(update_test EXCLUDE_FROM_ALL tests/update_test.cpp src/update/release_feed.cpp src/sha256.cpp)
 target_link_libraries(update_test PRIVATE windowsapp bcrypt)
-set(UNIT_TESTS audiomix_test jitterbuffer_test cammailbox_test settings_test gpu_select_test realtime_test childprocess_test cursorshape_test parameter_sets_test camframe_test update_test)
+add_executable(vddmodes_test EXCLUDE_FROM_ALL tests/vddmodes_test.cpp src/setup/vddmodes.cpp)
+add_executable(screen_delay_test EXCLUDE_FROM_ALL tests/screen_delay_test.cpp src/session/screen_delay.cpp)
+add_executable(flow_control_test EXCLUDE_FROM_ALL tests/flow_control_test.cpp src/session/flow_control.cpp)
+add_executable(link_speed_test EXCLUDE_FROM_ALL tests/link_speed_test.cpp src/session/link_speed.cpp)
+add_executable(stream_rate_test EXCLUDE_FROM_ALL tests/stream_rate_test.cpp src/session/stream_rate.cpp src/session/link_speed.cpp src/session/flow_control.cpp)
+add_executable(patch_test EXCLUDE_FROM_ALL tests/patch_test.cpp src/encoder/patch_codec.cpp src/capture/patch_area.cpp ../android/app/src/main/cpp/patch_codec.cpp ../android/app/src/main/cpp/patch_draw.cpp)
+add_executable(frame_pieces_test EXCLUDE_FROM_ALL tests/frame_pieces_test.cpp src/net/frame_pieces.cpp src/net/aes_gcm.cpp src/session/loss_watch.cpp)
+target_link_libraries(frame_pieces_test PRIVATE bcrypt)
+add_executable(scroll_finder_test EXCLUDE_FROM_ALL tests/scroll_finder_test.cpp src/capture/scroll_finder.cpp)
+add_executable(monitor_rate_test EXCLUDE_FROM_ALL tests/monitor_rate_test.cpp src/session/monitor_rate.cpp)
+add_executable(gpu_pressure_test EXCLUDE_FROM_ALL tests/gpu_pressure_test.cpp src/encoder/gpu_pressure.cpp)
+add_executable(motion_rate_test EXCLUDE_FROM_ALL tests/motion_rate_test.cpp src/session/motion_rate.cpp)
+add_executable(lock_curtain_test EXCLUDE_FROM_ALL tests/lock_curtain_test.cpp src/secure/lock_curtain.cpp)
+add_executable(patch_order_test EXCLUDE_FROM_ALL tests/patch_order_test.cpp ../android/app/src/main/cpp/patch_order.cpp)
+add_executable(encode_watch_test EXCLUDE_FROM_ALL tests/encode_watch_test.cpp)
+add_executable(early_changes_test EXCLUDE_FROM_ALL tests/early_changes_test.cpp src/capture/early_changes.cpp src/capture/patch_maker.cpp src/capture/patch_area.cpp src/capture/scroll_finder.cpp src/encoder/patch_codec.cpp src/log.cpp)
+target_link_libraries(early_changes_test PRIVATE d3d11)
+set(UNIT_TESTS patch_order_test encode_watch_test early_changes_test lock_curtain_test link_speed_test adb_devices_test motion_rate_test gpu_pressure_test audiomix_test jitterbuffer_test cammailbox_test settings_test gpu_select_test realtime_test childprocess_test cursorshape_test parameter_sets_test camframe_test update_test vddmodes_test screen_delay_test flow_control_test monitor_rate_test stream_rate_test patch_test scroll_finder_test frame_pieces_test)
 foreach(test ${UNIT_TESTS})
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

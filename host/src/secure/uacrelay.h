@@ -44,6 +44,7 @@ namespace pd
     //                                host's shared texture so the tablet can SEE the locked screen (piece 3);
     //                                CaptureLuid carries the host encode GPU's adapter, StartCapture the size.
     //   StopCapture               - stop that capture (unlocked, or the session ended).
+    //   LiftCurtain - click the locked PC's clock away, so that the password that follows has a field to go to
     enum class UacCmd : uint32_t
     {
         Click = 1,
@@ -54,6 +55,7 @@ namespace pd
         StartCapture = 6, // a = width, b = height
         StopCapture = 7,  // a = 0, b = 0
         UnicodeChar = 8,  // a = one UTF-16 code unit; b = 0 (the injector presses and releases it)
+        LiftCurtain = 9,  // a = 0, b = 0
     };
 #pragma pack(push, 1)
     struct UacFrame
@@ -113,8 +115,9 @@ namespace pd
         // the normal input path. The injector drops them unless the Winlogon (sign-in) desktop is the input desktop.
         void KeyScan(uint16_t code, bool down);
         // Lock / sign-in screen only: type [text] (the Windows password, typed into a box on the tablet) as a
-        // run of UTF-16 code units, then press Enter when [submit]. Unlike KeyScan this is independent of the
-        // PC's keyboard layout, so any character types correctly. Gated on the lock-screen feature here; the
+        // run of UTF-16 code units, then press Enter when [submit]. The clock that covers the sign-in screen is
+        // clicked away first. Unlike KeyScan this is independent of the PC's keyboard layout, so any character
+        // types correctly. Gated on the lock-screen feature here; the
         // injector additionally drops it unless the sign-in (Winlogon) desktop is the input desktop, so the
         // password can never be typed into a normal app. The caller zeroes [text] afterwards.
         void TypeUnicode(const std::wstring &text, bool submit);

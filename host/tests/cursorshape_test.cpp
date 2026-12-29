@@ -1,6 +1,7 @@
 // PadDisplay by Nezucloud. Copyright (c) 2026 Nezucloud.
 // SPDX-License-Identifier: MIT
 #include "capture/cursor_overlay.h"
+#include "capture/pointer_shape.h"
 
 #include <cstdio>
 #include <cstring>
@@ -36,6 +37,62 @@ namespace
     void PutPixel(std::vector<uint8_t> &shape, size_t offset, uint32_t pixel)
     {
         std::memcpy(&shape[offset], &pixel, sizeof(pixel));
+    }
+
+    // A one-pixel text cursor in the middle of 5x3 pixels.
+    CursorImage InvertingDot()
+    {
+        CursorImage image;
+        image.width = 5;
+        image.height = 3;
+        image.color.assign(15, kTransparent);
+        image.invert.assign(15, kTransparent);
+        image.invert[7] = kOpaqueWhite;
+        image.hasInvert = true;
+        return image;
+    }
+
+    void InvertingPixelsBecomeBlackWithAWhiteEdge()
+    {
+        const uint32_t o = kTransparent, w = kOpaqueWhite, b = kOpaqueBlack;
+        Expect("edge all around", FlattenPointer(InvertingDot()) == std::vector<uint32_t>{o, w, w, w, o, o, w, b, w, o, o, w, w, w, o});
+    }
+
+    void TheWhiteEdgeDoesNotCoverThePointersOwnPixels()
+    {
+        CursorImage image = InvertingDot();
+        image.color[6] = 0xFF112233u;
+        Expect("own pixel kept", FlattenPointer(image)[6] == 0xFF112233u);
+    }
+
+    void AnEdgeStopsAtTheImagesBorder()
+    {
+        CursorImage image = InvertingDot();
+        image.invert[7] = kTransparent;
+        image.invert[0] = kOpaqueWhite;
+        const std::vector<uint32_t> pixels = FlattenPointer(image);
+        Expect("corner", pixels[0] == kOpaqueBlack && pixels[1] == kOpaqueWhite && pixels[5] == kOpaqueWhite && pixels[6] == kOpaqueWhite);
+        Expect("the row above does not wrap around", pixels[4] == kTransparent);
+    }
+
+    PointerShape Shape(uint32_t pixel, int hotX = 0) { return {1, 1, hotX, 0, {pixel}}; }
+
+    void AShapeSeenBeforeIsNotSentAgain()
+    {
+        SentShapes sent;
+        const auto arrow = sent.SlotFor(Shape(1)), hand = sent.SlotFor(Shape(2)), again = sent.SlotFor(Shape(1));
+        Expect("new", arrow.isNew && hand.isNew && arrow.index != hand.index);
+        Expect("known", !again.isNew && again.index == arrow.index);
+        Expect("another hot spot is another shape", sent.SlotFor(Shape(1, 5)).isNew);
+    }
+
+    void TheOldestShapeMakesRoom()
+    {
+        SentShapes sent;
+        for (uint32_t i = 1; i <= 33; ++i)
+            Expect("slot in range", sent.SlotFor(Shape(i)).index < 32);
+        Expect("second still held", !sent.SlotFor(Shape(2)).isNew);
+        Expect("first replaced", sent.SlotFor(Shape(1)).isNew);
     }
 
     void AColorShapeIsCopiedAcrossItsPitch()
@@ -96,6 +153,11 @@ namespace
 
 int main()
 {
+    InvertingPixelsBecomeBlackWithAWhiteEdge();
+    TheWhiteEdgeDoesNotCoverThePointersOwnPixels();
+    AnEdgeStopsAtTheImagesBorder();
+    AShapeSeenBeforeIsNotSentAgain();
+    TheOldestShapeMakesRoom();
     AColorShapeIsCopiedAcrossItsPitch();
     MonochromeHasFourOutcomes();
     MaskedColorHasThreeOutcomes();

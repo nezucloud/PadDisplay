@@ -4,6 +4,7 @@ package com.nezucloud.paddisplay
 
 import android.app.Activity
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -24,6 +25,7 @@ import java.time.Duration
 class PasswordBoxTest {
 
     private val sent = ArrayList<String>()
+    private var left = 0
     private lateinit var box: PasswordBox
 
     @Before
@@ -32,7 +34,7 @@ class PasswordBoxTest {
         activity.setTheme(android.R.style.Theme_DeviceDefault)
         val anchor = View(activity)
         activity.setContentView(anchor)
-        box = PasswordBox(activity, anchor) { sent += it }
+        box = PasswordBox(activity, anchor, { sent += it }, { left++ })
     }
 
     private fun views(root: View): List<View> = if (root is ViewGroup) listOf(root) + (0 until root.childCount).flatMap { views(root.getChildAt(it)) } else listOf(root)
@@ -116,13 +118,41 @@ class PasswordBoxTest {
     }
 
     @Test
-    fun `cancel closes it without sending`() {
+    fun `sending is its only button`() {
         box.show()
-        field().setText("secret")
-        press("Cancel")
+        assertEquals(listOf("Send"), shown().filterIsInstance<TextView>().filter { it.isClickable && it !is EditText && it.isShown }.map { it.text.toString() })
+    }
+
+    @Test
+    fun `a tap beside it does not close it`() {
+        box.show()
+        val outside = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, -500f, -500f, 0)
+        ShadowDialog.getLatestDialog().onTouchEvent(outside)
+        ShadowDialog.getLatestDialog().onTouchEvent(MotionEvent.obtain(0, 1, MotionEvent.ACTION_UP, -500f, -500f, 0))
         idle(1)
-        assertFalse(box.isOpen)
-        assertTrue(sent.isEmpty())
+        assertTrue(box.isOpen)
+    }
+
+    @Test
+    fun `back leaves the PC instead of closing it`() {
+        box.show()
+        @Suppress("DEPRECATION")
+        ShadowDialog.getLatestDialog().onBackPressed()
+        idle(1)
+        assertEquals(1, left)
+        assertTrue(box.isOpen)
+    }
+
+    @Test
+    fun `back still does not close it after a wrong password`() {
+        box.show()
+        field().setText("wrong")
+        press("Send")
+        idle(8001)
+        @Suppress("DEPRECATION")
+        ShadowDialog.getLatestDialog().onBackPressed()
+        idle(1)
+        assertTrue(box.isOpen)
     }
 
     @Test

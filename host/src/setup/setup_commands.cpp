@@ -5,6 +5,7 @@
 #include "audio/cablesink.h"
 #include "camera/vcam.h"
 #include "display/securedesktop.h"
+#include "encoder/game_queue.h"
 #include "encoder/gpu_profile.h"
 #include "exepath.h"
 #include "log.h"
@@ -61,6 +62,26 @@ namespace pd
             std::wstring message;
             const bool ok = RemoveCamera(message);
             return Done("remove-camera", ok, message);
+        }
+
+        int RunShortGameQueue(Settings &)
+        {
+            std::wstring before, message;
+            const bool ok = ShortenGameQueue(before, message);
+            // A second run finds PadDisplay's own value: the first record is the user's.
+            if (ok && SetupRecord(kGameQueueBefore).empty())
+                SaveSetupRecord(kGameQueueBefore, before.empty() ? kDriverDefault : before);
+            return Done("short-game-queue", ok, message);
+        }
+
+        int RunNormalGameQueue(Settings &)
+        {
+            std::wstring message;
+            const std::wstring before = SetupRecord(kGameQueueBefore);
+            const bool ok = RestoreGameQueue(before == kDriverDefault ? L"" : before, message);
+            if (ok)
+                SaveSetupRecord(kGameQueueBefore, L"");
+            return Done("normal-game-queue", ok, message);
         }
 
         // The tray's "Finish PadDisplay setup": everything the tablet needs except a microphone.
@@ -166,6 +187,8 @@ namespace pd
             step("driver publishers", UntrustDriverPublishers(message));
             if (QueryNvidiaProfile() == GpuProfileState::Set)
                 step("NVIDIA profile", ConfigureNvidiaProfile(false, message));
+            if (!SetupRecord(kGameQueueBefore).empty())
+                RunNormalGameQueue(settings);
             ForgetSetupRecords();
             return ok ? 0 : 1;
         }
@@ -204,6 +227,8 @@ namespace pd
             {L"--install-vigem", RunInstallGamepad},
             {L"--install-camera", RunInstallCamera},
             {L"--remove-camera", RunRemoveCamera},
+            {L"--short-game-queue", RunShortGameQueue},
+            {L"--normal-game-queue", RunNormalGameQueue},
             {L"--install-mic", RunInstallMic},
             {L"--remove-mic", RunRemoveMic},
             {L"--install-cable", RunInstallCable},

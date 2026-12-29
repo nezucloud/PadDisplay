@@ -3,6 +3,7 @@
 #include "uacrelay.h"
 #include "display/display.h"
 #include "display/securedesktop.h"
+#include "secure/lock_curtain.h"
 #include "protocol.h" // kKeyExtended, kKeyPause
 #include "log.h"
 #include "childprocess.h"
@@ -155,6 +156,17 @@ namespace pd
             in[1].mi.dwFlags |= MOUSEEVENTF_LEFTDOWN;
             in[2].mi.dwFlags |= MOUSEEVENTF_LEFTUP;
             SendInput(UINT(in.size()), in.data(), sizeof(INPUT));
+        }
+
+        // The clock of a locked PC covers the whole primary screen; its middle has none of the lock screen's own buttons.
+        bool ClickLockScreen()
+        {
+            const int x = GetSystemMetrics(SM_CXSCREEN) / 2, y = GetSystemMetrics(SM_CYSCREEN) / 2;
+            if (!IsLockScreenAt(x, y))
+                return false;
+            InjectClick(x, y);
+            LOGI("uac-inject: dismissed the lock screen for the password");
+            return true;
         }
 
         void InjectKey(WORD vk)
@@ -755,6 +767,7 @@ namespace pd
         // or reordered. Drained at once by the worker, so it never grows the queue for long.
         {
             std::lock_guard lock(mutex_);
+            queue_.push_back(UacFrame{uint32_t(UacCmd::LiftCurtain), 0, 0});
             for (size_t i = 0; i < text.size(); ++i)
             {
                 wchar_t hi = text[i];
@@ -1064,6 +1077,13 @@ namespace pd
                             LOGI("uac-inject: typing into the sign-in screen");
                         }
                     }
+                }
+                else if (f.cmd == uint32_t(UacCmd::LiftCurtain))
+                {
+                    // The password waits in the pipe meanwhile.
+                    if (!LiftLockCurtain({AttachToInputDesktop, ClickLockScreen, [](unsigned ms)
+                                          { Sleep(ms); }}))
+                        LOGI("uac-inject: the sign-in screen did not come up");
                 }
                 else if (f.cmd == uint32_t(UacCmd::MouseMove))
                 {

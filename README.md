@@ -8,10 +8,10 @@ Use an Android tablet as a **real extended monitor** for your Windows PC, over U
 - **A real second monitor,** not a mirror. Windows extends the desktop onto a virtual display, and the tablet shows it.
 - **Low latency.**
   - Capture copies only the parts of the screen that changed, straight into the hardware encoder's input, all on the GPU.
-  - Encoding uses NVENC (H.264/HEVC, ultra-low-latency) on NVIDIA GPUs, and Intel Quick Sync or AMD AMF through Media Foundation. On a PC with two GPUs it picks the one that suits the moment (see *GPU choice*).
+  - Encoding uses NVENC (H.264/HEVC, ultra-low-latency) on NVIDIA GPUs, Intel Quick Sync directly through oneVPL, and AMD through Media Foundation. On a PC with two GPUs it picks the one that suits the moment (see *GPU choice*).
   - The tablet uses its hardware decoder in low-latency mode.
-  - Measured on an RTX 4050 Laptop at 2560×1600: about 3.3 ms per frame to encode (H.264), and up to 120 fps.
-- **USB** (through `adb reverse`, set up automatically) **or Wi-Fi** (PCs are found automatically).
+  - Measured on an RTX 4050 Laptop at 2560×1600: about 3.3 ms per frame to encode with H.264 and 3.1 ms with HEVC, and up to 120 fps.
+- **USB** (through `adb reverse`, set up automatically for devices on a cable) **or Wi-Fi** (PCs are found automatically).
   - Flow control and adaptive bitrate keep lag bounded on slow networks.
 - **Input.**
   - Real Windows multi-touch, or touch-as-mouse gestures.
@@ -39,7 +39,7 @@ USB = adb reverse tcp:27183 (automatic) · Wi-Fi = UDP discovery on 27184, encry
 ## Requirements
 - **PC:**
   - Windows 10 1809+ or Windows 11, x64. The virtual monitor needs Windows 11, or Windows 10 22H2 with its updates: Windows 10 2004 refuses its driver (error code 31), even with its last update, and PadDisplay then says so.
-  - An NVIDIA GPU is recommended (NVENC). Intel Quick Sync works through Media Foundation (measured at about 115 fps at 2560x1600 on an Intel UHD); AMD uses the same path and is less tested.
+  - An NVIDIA GPU is recommended (NVENC). Intel Quick Sync is used directly, and through Media Foundation where that does not work (that path was measured at about 115 fps at 2560x1600 on an Intel UHD). AMD uses Media Foundation and is less tested.
   - For USB mode, [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb`), in `C:\android-platform-tools` or on PATH.
   - For game controllers, the [ViGEmBus](https://github.com/nefarius/ViGEmBus) driver. It ships with PadDisplay and is installed by the admin setup step; the keyboard and mouse work without it.
   - For the tablet's microphone: Windows 10 or later. PadDisplay's own microphone driver (Windows 10 2004 or later) and VB-CABLE both ship with PadDisplay and are installed on request (tray menu, one administrator prompt). For the tablet's camera: Windows 11.
@@ -98,10 +98,26 @@ USB = adb reverse tcp:27183 (automatic) · Wi-Fi = UDP discovery on 27184, encry
 - **Lower resolution, upscaled on the tablet:** in the tablet app, *Display → PC renders at* (Native, 75% or 50%). The PC's virtual monitor switches to that share of the tablet's resolution, so the PC captures and encodes, and the tablet decodes, fewer pixels; the tablet then fills its screen with the picture. Windows draws text sharply at the lower size, just larger. The bitrate cap, not the resolution, decides how much data is sent: a lower resolution spends the same bits on fewer pixels.
   - *Display → Sharp upscaling* (on by default) upscales on the tablet's GPU with [Snapdragon GSR](https://github.com/SnapdragonStudios/snapdragon-gsr), a one-pass edge-aware filter with sharpening (not a neural network). It runs on Snapdragon (Adreno) and MediaTek (Mali) GPUs. Off = the display hardware's plain stretch. If the GPU can't run it, the plain stretch is used.
   - Measured with an RTX 4050 Laptop and a Snapdragon 865 tablet (2560x1600, 120 Hz): encoding took 5.9 ms a frame at Native, 3.6 ms at 75% and 2.0 ms at 50%, and decoding 6.9, 6.5 and 5.6 ms. GSR took 2-4 ms of the tablet's time per frame (about 1.3 ms on a Dimensity 8300 phone). From decoded frame to screen, GSR was about 8 ms quicker than the plain stretch at 75% and about 2 ms slower at 50%, where the PC sends more frames than the 120 Hz panel shows.
+- **Instant display (experimental, off by default):** in the tablet app, *Display → Instant display*. The app draws straight onto the panel instead of handing each picture to Android, and the PC sends typed text and scrolling ahead of the video.
+  - The price is tearing: on fast movement the upper and lower part of the picture can be from different moments. Turn it off if you notice it. If the device can't do it, the normal way is used.
+  - Measured with an RTX 4050 Laptop and a Dimensity 8300 phone (60 Hz, 75%, both on Wi-Fi), from Windows drawing something until it was in the memory the panel reads (medians of three rounds): typing 4 ms, scrolling 9 ms and a 1000x600 window full of motion 23 ms, against 19, 20 and 25 ms when all of it goes through the video. The panel then needs up to one refresh to show it. While you scroll, the PC uses more CPU (20% of one core instead of 6%). Not tried on a Snapdragon tablet yet.
+  - *Stay ready for the next picture* (experimental, off by default) asks Android for faster processor cores while pictures arrive and, with *Instant display*, keeps the graphics chip awake for them. On the same phone a picture was drawn in 3.9 ms instead of 6.6 ms after decoding. It should cost battery and warmth; how much was not measured.
+  - A real game with all of this on, F1 22's own benchmark race (about 58 fps, graphics chip 96% busy, phone and app at 120 Hz, 75%): 15 ms over USB and 16-17 ms over Wi-Fi from the game's picture to the phone's screen memory, one to three runs of under a minute each. The slowest 5% took 28 ms or more, because the PC's graphics chip was busy with the game. With *Encode on* set to the Intel chip it was 20 ms, but steadier: the slowest 5% took 22-26 ms or more.
+- **Bad Wi-Fi:** PadDisplay measures what the connection carries and makes the picture simpler instead of late: first fewer bits per picture, then fewer pictures a second. If that lasts, the tablet shows a note. What helps most: USB, 5 or 6 GHz Wi-Fi, the PC on a network cable, and being close to the router.
+  - Measured with the PC limited to 5 Mbps in the middle of a 50 Mbps stream: the round trip was back to about 3 ms within 2 seconds, where the method before it took about 12 seconds.
+  - If the connection keeps losing packets, the video changes to UDP by itself, encrypted as before (`udpVideo`). Measured on a simulated link that lost 1 packet in 100: 95% of the pictures arrived within 6 ms, against 92 ms over TCP.
+  - While streaming over the PC's own Wi-Fi, PadDisplay asks Windows not to look for other networks (`quietWifi`), because each search can hold up the picture. It ends with the connection.
 - **Gaming mode:** in the tablet app, *Display → Gaming mode*. Turn it on if the picture stutters while a game uses the whole GPU. With little free video memory it can freeze the NVIDIA encoder, so it's off by default.
+  - Without Gaming mode, PadDisplay asks for the same high GPU priority by itself once a game makes its frames wait, and gives it back when video memory runs low (`autoGpuPriority`). Measured on an RTX 4050 Laptop filled by a test program (2032x912, 25 Mbps): encoding took 5-7 ms a frame instead of 12-17 ms. With video memory full too, it took 13 ms instead of 25 ms.
+- **Less delay in the game itself.** A game that uses the whole GPU keeps finished work waiting in a queue, and that can cost more than everything PadDisplay does.
+  - **In the game,** turn on NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL if it has one of them. Otherwise limit its frame rate to a little less than it reaches.
+  - **Tray → Shorter wait in games** (NVIDIA only, one administrator prompt) turns on the driver's low latency mode for all games. It does little in DirectX 12 and Vulkan games. Choosing it again, or uninstalling PadDisplay, puts the setting back as it was.
+  - Measured with a Direct3D 11 test program that filled an RTX 4050 Laptop, from the start of a frame until it was finished: 46-52 ms with the usual queue of three frames, 15-17 ms with one. The frame rate was less steady with one. A frame limit gave 15-19 ms.
+  - AMD and Intel have similar settings in their own driver programs. PadDisplay does not change those.
 - **GPU choice** (tray menu *Encode on*, shown when the PC has more than one GPU, and listing only the GPUs this PC has): the encoder runs on the GPU that draws the virtual monitor, so this picks both. Choose any GPU you like: it is used in every mode, including when the tablet is the PC's only screen. PadDisplay sets its Windows GPU preference to match your choice (that is what keeps the fast capture below available), which takes one restart of PadDisplay: it happens when you choose, or after the tablet disconnects if one is connected, never in the middle of a connection. *Auto* (the default) is only a suggestion: the integrated GPU when the tablet's *Gaming mode* is on or the PC is on battery, and NVIDIA's NVENC otherwise.
-  - Measured on a laptop with an Intel UHD and an RTX 4050, 2560x1440 at 120 Hz: with no game, NVENC took 5.4 ms a frame and Quick Sync 7.8 ms, and NVENC used about a quarter of the CPU. With a game using the RTX 4050, NVENC fell to 42-49 fps and slowed the game by about 8%, while Quick Sync held 114-118 fps and the game lost under 2%. If you start a game without Gaming mode, the stream can slow down: connect again with Gaming mode on.
+  - Measured on a laptop with an Intel UHD and an RTX 4050, 2560x1440 at 120 Hz: with no game, NVENC took 5.4 ms a frame and Quick Sync 7.8 ms, and NVENC used about a quarter of the CPU (Quick Sync through Media Foundation then, as in the next numbers). With a game using the RTX 4050, NVENC fell to 42-49 fps and slowed the game by about 8%, while Quick Sync held 114-118 fps and the game lost under 2%. If you start a game without Gaming mode, the stream can slow down: connect again with Gaming mode on.
   - **How the picture is captured:** with DXGI Desktop Duplication (changed areas only) when Windows lets PadDisplay see the monitor from the GPU it runs on, which is the case for the GPU you chose. Otherwise, for example when *Auto* moves to the other GPU for gaming or battery, with Windows.Graphics.Capture (whole frames; Windows 10 2004 or later; a little slower on Intel in my tests: about 10 ms against 9 ms to encode a 2560x1600 frame). PadDisplay switches by itself, with no restart. If capture still fails, it stops after about 8 seconds and tells the tablet, instead of leaving it blank.
+  - Quick Sync directly instead of through Media Foundation, on the same Intel UHD (2032x912, 60 fps, 25 Mbps): 3.8-4.2 ms a frame instead of 7.1 ms with HEVC, and 4.7-5.0 ms instead of 8.1 ms with H.264.
   - Other GPU combinations (AMD, Intel Arc) were not measured: Auto uses the integrated GPU there.
 - **If the connection drops** (Wi-Fi gone for a moment, the USB cable pulled and plugged back in, PadDisplay restarting on the PC), the tablet keeps the last picture and connects again by itself for up to a minute. Meanwhile the PC keeps the virtual monitor for 30 seconds (`reconnectGraceSeconds`), so the windows on it stay where they were. When you disconnect on purpose, the monitor goes away at once. In only-screen mode the PC's own screens come back at once in either case.
 - **Exit** from the tray removes the virtual monitor, leaving only your real screens. A connected tablet shows that PadDisplay was closed on the PC, and does not try to reconnect.
@@ -113,13 +129,13 @@ USB = adb reverse tcp:27183 (automatic) · Wi-Fi = UDP discovery on 27184, encry
   - The output is `host\build\PadDisplay.exe`, plus a ready-to-copy package in `host\dist\PadDisplay\`.
   - `host\installer\build-installer.cmd` does the same and then builds `host\dist\PadDisplay-Setup-<version>.exe`. It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`).
 - **Android:** run `cd android` then `gradlew assembleRelease`.
-  - Needs JDK 17 and the Android SDK (platform 35, build-tools 35.0.0), with `sdk.dir` set in `android/local.properties`.
+  - Needs JDK 17 and the Android SDK (platform 35, build-tools 35.0.0, NDK 27.2.12479018, CMake 3.22.1), with `sdk.dir` set in `android/local.properties`.
   - Release builds are signed with the debug key, for sideloading. Use your own keystore for store releases, and never commit it.
 - **CI:** `.github/workflows/build.yml` builds both on every push.
 
 Code layout:
 - `host/src` is the Windows tray app.
-- `android/app/src/main/java/com/nezucloud/paddisplay` is the tablet app.
+- `android/app/src/main/java/com/nezucloud/paddisplay` is the tablet app, and `android/app/src/main/cpp` its native part (*Instant display*).
 - `docs/PROTOCOL.md` is the wire protocol.
 
 ## Tuning (`%LOCALAPPDATA%\PadDisplay\settings.ini`)
@@ -128,7 +144,16 @@ Code layout:
 | `codec` | `auto` | `auto` means H.264 over USB (fastest encode) and HEVC over Wi-Fi (better quality per bit) |
 | `usbBitrateMbps` / `wifiBitrateMbps` | 40 / 25 | caps; also in the tray menu |
 | `adaptive` | 1 | adaptive bitrate. Wi-Fi starts at 60% of the cap and follows the link |
-| `maxFramesInFlight` | 3 | frames not yet acknowledged by the tablet. This bounds lag on slow links (see `docs/PROTOCOL.md`) |
+| `minBitrateMbps` | 4 | the lowest bitrate the encoder gets. On a slower link the PC sends fewer pictures a second instead, down to a third |
+| `quietWifi` | 1 | while a tablet is connected over the PC's own Wi-Fi, ask Windows not to search for other networks. Some Wi-Fi drivers ignore it |
+| `udpVideo` | `auto` | over Wi-Fi, send the video by UDP once the connection keeps losing packets, so one lost packet no longer holds up every picture behind it. `1` = from the start, `0` = never |
+| `instantPatches` | 1 | send typed text and scrolling ahead of the video to a tablet with *Instant display* on |
+| `autoFramesInFlight` | 1 | how many frames may be on their way to the tablet follows the link's delay (see `docs/PROTOCOL.md`). 0 = always `maxFramesInFlight` |
+| `maxFramesInFlight` | 3 | with `autoFramesInFlight=0`: frames not yet acknowledged by the tablet. This bounds lag on slow links |
+| `drawCursor` | 1 | show the PC's mouse pointer on the tablet |
+| `localPointer` | 1 | the tablet draws the mouse pointer itself, ahead of the video. 0 = the PC draws it into the picture, as for older tablet apps |
+| `fastMonitor` | `auto` | let the virtual monitor refresh twice as fast as the tablet (up to 240 Hz), so programs draw sooner after a click or a key; the stream stays at the tablet's rate. `auto` = for tablets up to 90 Hz, not on battery and not in Gaming mode. `1` = always, `0` = never. It costs GPU time |
+| `fastMotion` | 0 | while the whole picture moves, make it softer and so smaller, so that it arrives sooner; sharp again when it stops. For Wi-Fi: with a full-screen game picture on the phone above (60 fps, HEVC, *Stay ready* on) a picture took 17 ms from the PC to the phone's screen memory instead of 20-22 ms. Over USB it gained only 0.6 ms |
 | `maxFps` | 240 | ceiling. The tablet picks its refresh rate (app → *Display → Refresh rate*) |
 | `matchClientResolution` | 1 | on a tablet's first connection, use its native resolution. After that PadDisplay restores the setup you last used for that tablet (`virtual-monitor.txt`) |
 | `monitorOnlyWhileConnected` | 1 | keep the virtual monitor switched off while no tablet is connected (needs the admin setup step, which registers the on/off tasks). Set to 0 to keep it on whenever PadDisplay runs |
@@ -142,8 +167,9 @@ Code layout:
 | `acceptTabletCamera` | 1 | let the tablet's camera be the PC webcam (Windows 11, after the one-time setup) |
 | `requireEncryption` | 0 | refuse Wi-Fi connections that are not encrypted. Off so tablet apps from before TLS (v0.3.0 and older) can still connect; turn it on once all your tablets are updated |
 | `gpuMaxPerformance` | 1 | NVIDIA "prefer maximum performance" profile, applied by the admin setup step. Without it, the GPU idles between light updates and encoding slows from about 3 ms to 13–15 ms |
-| `nvencPreset` | `0` (auto) | auto = H.264 P2 / HEVC P3 |
-| `encoder` | `auto` | `nvenc` / `mf` (Media Foundation) |
+| `nvencPreset` | `0` (auto) | auto = H.264 P2 / HEVC P1. Higher is slower and looks a little better only when the bitrate is tight |
+| `encoder` | `auto` | `auto` = the GPU maker's own (NVENC, Intel oneVPL), with Media Foundation for the others and if that fails. `nvenc`, `mf` (Media Foundation), or `amd` (AMD's own AMF, **never tested**: there was no AMD GPU to try it on) |
+| `autoGpuPriority` | 1 | ask Windows for the highest GPU priority once frames wait for a busy GPU, and give it back when video memory runs low |
 | `gpu` | `auto` | `auto`, or the name of one GPU as the tray menu *Encode on* shows it. The virtual monitor, and so the encoder, is on that GPU from the next connection |
 | `wifiQos` | 0 | tag the Wi-Fi stream as video (qWAVE). Off by default, because some routers drop the tagged packets |
 | `display` | empty | force a specific `\\.\DISPLAYn` |
@@ -159,7 +185,7 @@ Diagnostics:
 
 ## Known limits
 - Desktop Duplication can't capture the UAC secure desktop or DRM-protected video; those show as black or frozen.
-  - **When the PC is locked** (or sitting at the Windows sign-in screen), that protected desktop can't be captured either. By default the tablet gets a notice saying the PC is locked, stays connected, and the picture continues once you sign in on the PC. To **sign in from the tablet instead**, run as administrator and turn on **tray → Let the tablet see and sign in to the lock screen** (or `lockScreenControl=1`): the tablet can then see and type into the sign-in screen (enter your Windows password) through a hidden System-level helper. Whoever has the PIN can then sign in to Windows, so treat the PIN like your password; it is off by default and a separate switch from the UAC option below. See [SECURITY.md](SECURITY.md).
+  - **When the PC is locked** (or sitting at the Windows sign-in screen), that protected desktop can't be captured either. By default the tablet gets a notice saying the PC is locked, stays connected, and the picture continues once you sign in on the PC. To **sign in from the tablet instead**, run as administrator and turn on **tray → Let the tablet see and sign in to the lock screen** (or `lockScreenControl=1`): while the PC is locked the tablet then asks for your Windows password and signs in with it, through a hidden System-level helper. Whoever has the PIN can then sign in to Windows, so treat the PIN like your password; it is off by default and a separate switch from the UAC option below. See [SECURITY.md](SECURITY.md).
   - That covers locking **after** you have signed in. To reach the sign-in screen **straight from a cold boot** (before anyone signs in), also turn on **tray → Reach the sign-in screen before anyone signs in** (or `--install-service`): it installs an always-on SYSTEM service that serves the tablet over Wi-Fi only while no one is signed in, and steps aside the moment you sign in. It is the largest-surface feature, off until you install it. See [SECURITY.md](SECURITY.md).
   - **UAC prompts** (for example when you start an app as administrator) are shown on that secure desktop, so the tablet can't show them or answer them. The tablet gets a notice, stays connected, and the picture continues once the prompt is answered on the PC.
   - With the tablet as the PC's only screen, the PC's own screens are off, so answer the prompt with the PC's keyboard. If the tablet disconnects meanwhile, PadDisplay keeps trying to switch the PC's screens back on, and does as soon as the prompt is answered.

@@ -7,6 +7,7 @@
 #include "encoder/gpu_select.h"
 #include "log.h"
 #include "monitor_off.h"
+#include "monitor_rate.h"
 #include "realtime.h"
 #include "setup/vdd.h"
 #include "text.h"
@@ -144,11 +145,19 @@ namespace pd
             status_(L"Error: " + Widen(text));
     }
 
-    void Session::SendLockState(bool frozen)
+    // Not only while the sign-in screen itself is up. A locked PC first covers it with a clock, on its main screen, and leaves the
+    // others empty: the tablet showed nothing until somebody swiped there. And not only while that screen cannot be shown: on a
+    // tablet without a keyboard its password field is of no use.
+    bool Session::NeedsPassword() const
+    {
+        return lockControl_ && uacClick_ && (SessionIsLocked() || settings_.atSignInScreen);
+    }
+
+    void Session::SendLockState(bool locked)
     {
         if (hello_.version < 5)
             return; // older tablets have no password box to offer
-        const int state = frozen ? 1 : 0;
+        const int state = locked ? 1 : 0;
         if (state == lockStateSent_)
             return; // only on change: no per-iteration traffic
         lockStateSent_ = state;
@@ -203,7 +212,8 @@ namespace pd
         // screens may have moved since.
         if (!switchedOn && settings_.displayOverride.empty() && !vd.attached)
             RememberRealScreens();
-        const DisplayMode want{hello_.screenW ? hello_.screenW : 1920, hello_.screenH ? hello_.screenH : 1080, fps_};
+        const GpuSituation now{.gaming = GamingMode(), .onBattery = OnBattery()};
+        const DisplayMode want{hello_.screenW ? hello_.screenW : 1920, hello_.screenH ? hello_.screenH : 1080, MonitorRate(fps_, settings_.fastMonitor, now)};
         if (!AddTabletModeToDriver(want, vd))
             return false;
         DisplayMode active{};
@@ -216,9 +226,10 @@ namespace pd
             LOGI("session: tablet wants %d Hz but the virtual display offers %d Hz at this resolution", fps_, active.hz);
             fps_ = active.hz;
         }
+        monitorHz_ = active.hz;
         LOGI("session: %ls %dx%d@%d, codec %s, cap %d kbps (%s)", gdiName_.c_str(), active.width, active.height, active.hz,
              codec_ == CodecHEVC ? "HEVC" : "H.264", maxBitrateKbps_, usb_ ? "USB" : "Wi-Fi");
-        TagStreamForWifi();
+        PrepareWifi();
         if (!flowControl_ && conn_.s != INVALID_SOCKET)
             LOGI("session: client speaks protocol v%u, no flow control (update the tablet app)", hello_.version);
         return true;
@@ -233,6 +244,8 @@ namespace pd
         maxBitrateKbps_ = (usb_ ? settings_.usbBitrateMbps : settings_.wifiBitrateMbps) * 1000;
         // Wi-Fi capacity is unknown: start at 60% of the cap and let adaptation ramp up.
         bitrateKbps_ = usb_ || !settings_.adaptive ? maxBitrateKbps_ : std::max(settings_.minBitrateMbps * 1000, maxBitrateKbps_ * 6 / 10);
+        rate_ = StreamRate(bitrateKbps_, {std::min(settings_.minBitrateMbps * 1000, maxBitrateKbps_), maxBitrateKbps_});
+        bitrateKbps_ = rate_.EncoderKbps();
         flowControl_ = conn_.s != INVALID_SOCKET && hello_.version >= 2;
         // The tablet asks for its panel refresh rate; the virtual monitor switches to the closest mode.
         fps_ = std::clamp(std::min(settings_.maxFps, hello_.maxFps ? int(hello_.maxFps) : 60), 10, 240);
@@ -432,10 +445,18 @@ namespace pd
 
     // Marks the stream as audio/video so Wi-Fi (WMM) gives it the video access category. Off by default: on some routers the
     // tagged host->tablet frames were dropped entirely.
+    void Session::PrepareWifi()
+    {
+        if (conn_.s == INVALID_SOCKET || usb_)
+            return;
+        if (settings_.quietWifi)
+            quietWifi_ = std::make_unique<QuietWifi>();
+        if (settings_.wifiQos)
+            TagStreamForWifi();
+    }
+
     void Session::TagStreamForWifi()
     {
-        if (conn_.s == INVALID_SOCKET || usb_ || !settings_.wifiQos)
-            return;
         QOS_VERSION ver{1, 0};
         if (!QOSCreateHandle(&ver, &qos_) ||
             !QOSAddSocketToFlow(qos_, conn_.s, nullptr, QOSTrafficTypeAudioVideo, QOS_NON_ADAPTIVE_FLOW, reinterpret_cast<PQOS_FLOWID>(&qosFlow_)))
@@ -446,12 +467,22 @@ namespace pd
     void Session::Serve()
     {
         if (conn_.s != INVALID_SOCKET)
+        {
+            // Only where the keys can travel unseen; a cable loses nothing.
+            if ((hello_.flags & HelloVideoUdp) && conn_.tls && !usb_ && flowControl_ && settings_.udpVideo != L"0")
+                videoUdp_ = std::make_unique<VideoUdp>(conn_.s, [this](uint64_t ptsUs)
+                                                       { OnArrived(ptsUs, NowUs()); });
             StartInputThreads();
+            StartPointerFeed();
+            if ((hello_.flags & HelloPatches) && settings_.instantPatches)
+                early_ = std::make_unique<EarlyChanges>(pointer_ != nullptr || !settings_.drawCursor);
+        }
         int failures = 0;
         Told told = Told::None;
         while (!stop_)
         {
-            int r = SetupPipeline();
+            // An encoder that starts and then never encodes would otherwise be started again for ever.
+            int r = encodeFailures_.NothingWorks() ? -1 : SetupPipeline();
             // A locked PC or a UAC prompt can stay up for minutes and is no failure: keep the tablet connected (it gives up
             // after a few seconds of silence) and wait.
             if (r < 0 || (r == 0 && !secureDesktop_ && ++failures > kPipelineRetries))
@@ -472,7 +503,7 @@ namespace pd
                 KeepRealScreensOff();
             failures = 0;
             told = Told::None;
-            SendLockState(false); // streaming the desktop normally: hide the password box
+            EndLockCapture(); // the PC was unlocked
             if (!StreamLoop())
                 break;
         }
@@ -504,6 +535,14 @@ namespace pd
                                    { InputLoop(); });
     }
 
+    void Session::StartPointerFeed()
+    {
+        if (!(hello_.flags & HelloLocalPointer) || !settings_.localPointer || !settings_.drawCursor)
+            return;
+        pointer_ = std::make_unique<PointerFeed>(fps_, [this](Msg type, const std::vector<uint8_t> &payload)
+                                                 { Send(type, payload.data(), uint32_t(payload.size())); });
+    }
+
     // One pass while capture cannot be built. Capture is refused both when the PC is locked (the Winlogon desktop) and while a UAC
     // prompt is up: they look the same to the capture call, WM_WTSSESSION_CHANGE tells them apart. false = the session is over.
     bool Session::WaitOutSecureDesktop(Told &told)
@@ -513,15 +552,7 @@ namespace pd
         if (!StreamLockScreen(reason, streamed))
             return false;
 
-        // Offer the tablet's password box when the picture is frozen because we cannot show the sign-in
-        // screen AND we can actually type what the user enters: lock-screen control is on and the injector
-        // is up (lockControl_ && uacClick_). It covers a mid-session lock (reason Locked) and the pre-sign-in
-        // service, where every frozen secure desktop IS the sign-in screen (SessionIsLocked has no window
-        // proc there, so reason reads as Uac). Not for a genuine mid-session UAC freeze, not while the lock
-        // screen itself is streaming, and never when the box's input would be dropped for lack of the feature
-        // (that silent drop was the bug: the box would appear, take a password, and discard it).
-        const bool offerPasswordBox = lockControl_ && uacClick_ && !streamed &&
-                                      (reason == Told::Locked || settings_.preSignInAccess);
+        const bool offerPasswordBox = NeedsPassword();
         // The "sign in on the PC itself" notice contradicts an open password box, so send it only when no
         // box is offered; when the box is up, the tablet's own box status tells the user what to do.
         if (!streamed && secureDesktop_ && told != reason && !offerPasswordBox)
@@ -551,23 +582,28 @@ namespace pd
     {
         if (reason != Told::Locked || !lockControl_ || !uacClick_ || !encoder_ || !device_ || width_ <= 0)
         {
-            if (lockCap_.Active())
-            { // no longer locked (or feature off): stop the helper capture
-                lockCap_.Stop();
-                uacClick_->StopCapture();
-            }
+            EndLockCapture();
             return true;
         }
         // Capture the lock screen from a REAL display, never the tablet's own virtual monitor: when the tablet is the only
         // screen, Windows moves the sign-in screen to the real laptop screen, and an indirect-display adapter cannot share a
         // capture texture anyway. gdiName_ is that virtual monitor, so the lock capture skips it.
         if (!lockCap_.Active() && lockCap_.Start(device_.Get(), width_, height_, gdiName_))
+        {
             uacClick_->StartCapture(lockCap_.AdapterLuid(), width_, height_);
+            pendingIdr_ = true; // these frames go over TCP, and only at a keyframe can the video change its way
+        }
+        pendingIdr_ |= keyframeRequested_.exchange(false) || !configSent_;
+        // A keyframe never waits: the frames before it may have been lost over UDP, and then nobody acknowledges them.
+        if (!pendingIdr_ && WaitForAcks(NowUs()))
+        {
+            streamed = true;
+            return true;
+        }
         bool fresh = false;
         if (!lockCap_.Active() || !lockCap_.Next(device_.Get(), 100, encoder_->InputTexture(), fresh))
             return true;
-        bool pendingIdr = !configSent_; // first locked frame carries Config + a keyframe
-        const Emit e = EmitFrame(pendingIdr);
+        const Emit e = EmitFrame(pendingIdr_);
         if (e == Emit::SendFailed)
             return false;
         if (e == Emit::EncoderFailed)
@@ -577,18 +613,24 @@ namespace pd
         return true;
     }
 
+    void Session::EndLockCapture()
+    {
+        if (!lockCap_.Active())
+            return;
+        lockCap_.Stop();
+        if (uacClick_)
+            uacClick_->StopCapture();
+    }
+
     // Ends the session's threads and puts the PC back: the controllers, the real screens and the virtual monitor.
     void Session::Teardown()
     {
         stop_ = true;
-        if (lockCap_.Active())
-        {
-            lockCap_.Stop();
-            if (uacClick_)
-                uacClick_->StopCapture();
-        } // end any locked-screen capture
+        pointer_.reset();
+        EndLockCapture();
         if (recvThread_.joinable())
             recvThread_.join();
+        videoUdp_.reset(); // the receive thread hands it the tablet's port
         if (inputThread_.joinable())
             inputThread_.join();
         EndLayoutThread();

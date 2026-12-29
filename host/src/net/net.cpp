@@ -129,6 +129,15 @@ namespace pd
 
     void NoInherit(SOCKET s) { SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0); }
 
+    ResentData ResentOn(SOCKET s)
+    {
+        DWORD version = 0, got = 0;
+        TCP_INFO_v0 info{};
+        if (WSAIoctl(s, SIO_TCP_INFO, &version, sizeof(version), &info, sizeof(info), &got, nullptr, nullptr) != 0)
+            return {};
+        return {info.BytesRetrans, info.BytesOut, info.TimeoutEpisodes};
+    }
+
     void TuneSocket(SOCKET s, bool lowLatencyVideo)
     {
         BOOL one = TRUE;

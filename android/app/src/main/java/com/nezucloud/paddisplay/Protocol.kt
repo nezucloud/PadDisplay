@@ -25,7 +25,13 @@ object Protocol {
     const val CAM_STATE = 0x0A         // camera connection: u8 active (a PC app has the webcam open)
     const val CAM_KEYFRAME_REQ = 0x0B  // camera connection: the host needs an IDR
     const val MIC_STATE = 0x0C         // microphone connection: u8 active (a PC app records from the virtual microphone)
-    const val LOCK_STATE = 0x0D        // u8 frozen: the PC is locked and the tablet cannot show it, so offer the password box (v5)
+    const val LOCK_STATE = 0x0D        // u8 locked: the PC waits for its password, so show the password box (v5)
+    const val CURSOR_SHAPE = 0x0E      // u8 slot, u16 width, u16 height, i16 hotX, i16 hotY, BGRA pixels or none (see CursorImage)
+    const val CURSOR_MOVE = 0x0F       // u8 flags (bit0 = visible), i16 x, i16 y in pixels of the video frame
+    const val CURSOR_VISIBLE = 1
+    const val PATCH = 0x10             // u64 ptsUs, u16 x, y, width, height, packed pixels: a small change ahead of the video (patch_codec.h)
+    const val MOVE = 0x11              // u64 ptsUs, u16 x, y, width, height, i16 dx, dy, u8 patches that follow, u64 pts of the frame it needs: a scrolled area
+    const val VIDEO_KEY = 0x12         // u16 UDP port, two 16 byte keys: frames may come by UDP from now on (VideoUdp)
 
     // client -> host
     const val CLIENT_HELLO = 0x81
@@ -48,10 +54,17 @@ object Protocol {
     const val SECURE_TEXT = 0x92        // u8 flags (bit0 = press Enter) + utf-8 text: type into the locked sign-in screen (v5)
     const val SECURE_TEXT_SUBMIT = 1    // press Enter after the text (submit the password)
     const val BYE = 0x93                // empty: the user disconnected, so the host need not wait for a reconnect
+    const val FRAME_SHOWN = 0x94        // how long one frame took on this tablet, a few times a second (the host's statistics)
+    const val VIDEO_PORT = 0x95         // u16 UDP port of this tablet: the answer to VIDEO_KEY
+    const val SHOWN_ON_SCREEN = 1       // the frame's times end on the screen, not where it was handed to the display
+    const val SHOWN_PATCH = 2           // the times are a patch's, not a frame's
     const val AUDIO_MUTE_PC = 1
     const val HELLO_GAMING_MODE = 1
     const val HELLO_ONLY_SCREEN = 2
     const val HELLO_RECONNECTS = 4      // this app says BYE when the user disconnects and reconnects by itself after a lost link
+    const val HELLO_LOCAL_POINTER = 8   // this app draws the PC's mouse pointer itself (PointerOverlay)
+    const val HELLO_PATCHES = 16        // this app draws a PATCH over its picture at once (InstantDisplay)
+    const val HELLO_VIDEO_UDP = 32      // this app can take frames by UDP too (VideoUdp)
 
     const val CODEC_H264 = 1
     const val CODEC_HEVC = 2
@@ -135,6 +148,15 @@ object Protocol {
             it.put(textBytes)
         }
     }
+
+    fun frameShown(ptsUs: Long, agoUs: Int, decodeUs: Int, displayUs: Int, flags: Int): ByteArray =
+        message(FRAME_SHOWN, 21) {
+            it.putLong(ptsUs)
+            it.putInt(agoUs)
+            it.putInt(decodeUs)
+            it.putInt(displayUs)
+            it.put(flags.toByte())
+        }
 
     fun clientHello(screenW: Int, screenH: Int, dpi: Int, codecMask: Int, pin: Int, maxFps: Int, flags: Int, name: String): ByteArray {
         val nameBytes = name.toByteArray(Charsets.UTF_8).take(63).toByteArray()

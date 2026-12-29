@@ -168,12 +168,14 @@ namespace pd
             AddSubmenu(menu, gpuMenu, L"Encode on");
         }
 
-        void AddStreamItems(HMENU menu, const Settings &settings)
+        void AddStreamItems(HMENU menu, const Settings &settings, const TrayMenuState &state)
         {
             AddSubmenu(menu, MakeRateMenu(ID_USB_RATE, settings.usbBitrateMbps, {20, 30, 40, 60, 80}), L"Max bitrate (USB)");
             AddSubmenu(menu, MakeRateMenu(ID_WIFI_RATE, settings.wifiBitrateMbps, {8, 15, 25, 35, 50}), L"Max bitrate (Wi-Fi)");
             AddSubmenu(menu, MakeCodecMenu(settings), L"Codec");
             AddGpuMenu(menu, settings);
+            if (state.gameQueue != GameQueue::NoNvidia && !state.installing)
+                AddCheck(menu, ID_GAME_QUEUE, state.gameQueue == GameQueue::Short, L"Shorter wait in games: NVIDIA low latency mode for all games (admin)");
             AddCheck(menu, ID_ADAPTIVE, settings.adaptive, L"Adaptive bitrate");
             AddCheck(menu, ID_CURSOR, settings.drawCursor, L"Show mouse cursor on tablet");
             AddCheck(menu, ID_MATCH_RES, settings.matchClientResolution, L"Match tablet resolution");
@@ -219,7 +221,7 @@ namespace pd
         AddCameraItem(menu, settings, state.installing);
         AddMicrophoneItems(menu, settings, state);
         AddSeparator(menu);
-        AddStreamItems(menu, settings);
+        AddStreamItems(menu, settings, state);
         AddSeparator(menu);
         AddHostItems(menu, settings, state);
 
