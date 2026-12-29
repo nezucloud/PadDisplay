@@ -7,13 +7,15 @@ android {
     namespace = "com.nezucloud.paddisplay"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.nezucloud.paddisplay"
         minSdk = 29 // HarmonyOS 2 / Android 10
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.3"
+        versionCode = 8
+        versionName = "0.5.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildTypes {
@@ -21,6 +23,12 @@ android {
             isMinifyEnabled = false
             // Signed with the debug key so it can be sideloaded directly.
             signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
     compileOptions {

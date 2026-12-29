@@ -21,6 +21,9 @@ namespace pd
         typedef NVENCSTATUS(NVENCAPI *PfnGetMaxVersion)(uint32_t *);
 
         constexpr uint32_t kTimingLogEveryFrames = 1800;
+        // Past this point CBR only spends bits nobody can see: text decodes at about 50 dB, yet without a floor the fast presets
+        // fill the whole bitrate, and bigger frames take longer to send and to decode. 14 made scrolled text 2 to 4 times smaller.
+        constexpr uint32_t kSharpEnoughQp = 14;
 
         class NvencEncoder final : public Encoder
         {
@@ -132,8 +135,9 @@ namespace pd
             {
                 const GUID presets[] = {NV_ENC_PRESET_P1_GUID, NV_ENC_PRESET_P2_GUID, NV_ENC_PRESET_P3_GUID, NV_ENC_PRESET_P4_GUID,
                                         NV_ENC_PRESET_P5_GUID, NV_ENC_PRESET_P6_GUID, NV_ENC_PRESET_P7_GUID};
-                // Auto: H.264 P2 / HEVC P3. HEVC P1-P2 pad static frames up to the CBR budget.
-                preset_ = cfg_.preset > 0 ? std::clamp(cfg_.preset, 1, 7) : (cfg_.codec == CodecHEVC ? 3 : 2);
+                // Auto: the fastest preset that keeps the picture. HEVC P1 looks like P3 at the same bitrate and takes half the time;
+                // it used to pad still frames up to the CBR budget, which kSharpEnoughQp stops.
+                preset_ = cfg_.preset > 0 ? std::clamp(cfg_.preset, 1, 7) : (cfg_.codec == CodecHEVC ? 1 : 2);
                 presetGuid_ = presets[preset_ - 1];
                 NV_ENC_PRESET_CONFIG preset{NV_ENC_PRESET_CONFIG_VER};
                 preset.presetCfg.version = NV_ENC_CONFIG_VER;
@@ -169,7 +173,10 @@ namespace pd
                 h.idrPeriod = NVENC_INFINITE_GOPLENGTH;
                 h.repeatSPSPPS = 1;
                 h.chromaFormatIDC = 1;
+                h.maxNumRefFrames = 1; // less to search: 0.3 ms faster, and the picture stays the same
                 SetVui(h.h264VUIParameters);
+                // States that frames arrive in display order. A decoder that is not told may hold frames back to sort them.
+                h.h264VUIParameters.bitstreamRestrictionFlag = 1;
             }
 
             bool InitializeEncoder()
@@ -235,6 +242,9 @@ namespace pd
                 rc.averageBitRate = rc.maxBitRate = uint32_t(kbps) * 1000;
                 // Single-frame VBV: every frame fits in one frame interval on the wire.
                 rc.vbvBufferSize = rc.vbvInitialDelay = uint32_t(kbps) * 1000 / cfg_.fps;
+                rc.zeroReorderDelay = 1;
+                rc.enableMinQP = 1;
+                rc.minQP = {kSharpEnoughQp, kSharpEnoughQp, kSharpEnoughQp};
                 rc.enableAQ = 1;
                 rc.multiPass = NV_ENC_MULTI_PASS_DISABLED; // two-pass roughly doubles encode latency
             }

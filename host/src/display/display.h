@@ -36,6 +36,8 @@ namespace pd
     bool CurrentPlacement(const std::wstring &gdiName, VirtualPlacement &out); // false if not attached
     void SaveVirtualPlacement(int tabletW, int tabletH, const VirtualPlacement &p);
     bool LoadVirtualPlacement(int tabletW, int tabletH, VirtualPlacement &out);
+    // Every mode those tablets use, so that none is dropped from the driver's list.
+    std::vector<DisplayMode> SavedVirtualModes();
 
     // Makes sure the virtual monitor is on the desktop.
     // - saved (the user's setup for this tablet, recorded when their last session ended): put it at that

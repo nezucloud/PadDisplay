@@ -10,7 +10,7 @@
 namespace pd
 {
 
-    // Keeps `adb reverse tcp:PORT tcp:PORT` applied on every attached device so the tablet can reach
+    // Keeps `adb reverse tcp:PORT tcp:PORT` applied on every device on a cable so the tablet can reach
     // the host at 127.0.0.1 over USB.
     class AdbReverser
     {

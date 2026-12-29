@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "capture.h"
 #include "log.h"
+#include "realtime.h"
 
 #include <algorithm>
 
@@ -22,13 +23,15 @@ namespace pd
         device_->GetImmediateContext(&ctx_);
         dupl_.Reset();
         filled_ = nullptr;
+        allChanged_ = true;
         cursor_.Reset();
     }
 
-    HRESULT DesktopCapture::Init(ID3D11Device *device, IDXGIOutput1 *output, bool drawCursor)
+    HRESULT DesktopCapture::Init(ID3D11Device *device, IDXGIOutput1 *output, bool drawCursor, PointerFeed *pointer)
     {
         StartOver(device);
-        drawCursor_ = drawCursor;
+        pointer_ = pointer;
+        drawCursor_ = drawCursor && !pointer;
         wgc_.reset();
 
         HRESULT hr = E_FAIL;
@@ -60,6 +63,7 @@ namespace pd
     HRESULT DesktopCapture::InitWgc(ID3D11Device *device, const std::wstring &gdiName, bool drawCursor, unsigned minIntervalMs)
     {
         StartOver(device);
+        pointer_ = nullptr;
         drawCursor_ = false; // Windows draws the pointer into the frames: nothing of ours to draw or restore
         wgc_ = WgcSource::Create(device, gdiName, drawCursor, minIntervalMs);
         if (!wgc_)
@@ -77,6 +81,7 @@ namespace pd
             filled_ = dst;
             fresh = true;
             lastCopied_ = 1;
+            changedUs_ = wgc_->FrameDrawnUs();
             return Frame;
         case WgcSource::Result::Lost:
             return Lost;
@@ -92,6 +97,7 @@ namespace pd
     DesktopCapture::Result DesktopCapture::Next(UINT timeoutMs, ID3D11Texture2D *dst, bool force, bool &fresh)
     {
         fresh = false;
+        changedUs_ = 0;
         if (wgc_)
             return NextWgc(timeoutMs, dst, force, fresh);
         DXGI_OUTDUPL_FRAME_INFO info{};
@@ -120,6 +126,7 @@ namespace pd
         if (desktopChanged)
             CopyDesktop(res.Get(), dst, info);
         const bool cursorChanged = UpdatePointer(info);
+        changedUs_ = CounterToUs(desktopChanged ? info.LastPresentTime.QuadPart : info.LastMouseUpdateTime.QuadPart);
         dupl_->ReleaseFrame();
 
         if (filled_ != dst)
@@ -141,6 +148,7 @@ namespace pd
         ctx_->CopyResource(dst, tex.Get()); // first frame after (re)start: everything
         filled_ = dst;
         lastCopied_ = 1;
+        allChanged_ = true;
     }
 
     bool DesktopCapture::UpdatePointer(const DXGI_OUTDUPL_FRAME_INFO &info)
@@ -157,10 +165,21 @@ namespace pd
             {
                 if (drawCursor_)
                     cursor_.SetShape(si, shapeBuf_);
+                else if (pointer_)
+                    GivePointerShape(si);
                 changed = true;
             }
         }
+        if (changed && pointer_)
+            pointer_->Check();
         return changed;
+    }
+
+    void DesktopCapture::GivePointerShape(const DXGI_OUTDUPL_POINTER_SHAPE_INFO &info)
+    {
+        const CursorImage image = DecodePointerShape(info, shapeBuf_);
+        if (image.width > 0)
+            pointer_->SetShape({image.width, image.height, int(info.HotSpot.x), int(info.HotSpot.y), FlattenPointer(image)});
     }
 
     // Destinations of moved regions (scrolling, window drags) and dirty rectangles. false = the metadata is not to be had.
@@ -191,6 +210,7 @@ namespace pd
         {
             ctx_->CopyResource(dst, src);
             lastCopied_ = 1;
+            allChanged_ = true;
         };
         if (!CollectChangedRects(info))
             return full();
@@ -209,6 +229,17 @@ namespace pd
                 ctx_->CopySubresourceRegion(dst, 0, b.left, b.top, 0, src, 0, &b);
         }
         lastCopied_ = float(double(area) / double(screen));
+        if (!allChanged_)
+            changedAreas_.insert(changedAreas_.end(), rects_.begin(), rects_.end());
+    }
+
+    bool DesktopCapture::TakeChangedAreas(std::vector<RECT> &areas)
+    {
+        areas.swap(changedAreas_);
+        changedAreas_.clear();
+        const bool known = !wgc_ && !allChanged_;
+        allChanged_ = false;
+        return known;
     }
 
     void DesktopCapture::RestoreCursorArea(ID3D11Texture2D *dst) { cursor_.Restore(dst); }

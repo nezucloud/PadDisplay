@@ -200,6 +200,7 @@ namespace pd
         // Now elevated: "Start with Windows" can start it elevated without a prompt (a task, not the Run key).
         if (HostIsElevated() && settings_.runAsAdmin && RunKeyPresent()) SetAutostart(settings_, true);
         setupIncomplete_ = SetupIncomplete(settings_) ? 1 : 0;
+        gameQueue_ = QueryGameQueue();
         LOGI("setup: %s; NVIDIA profile %s", setupIncomplete_ ? "incomplete (tray: Finish PadDisplay setup)" : "complete",
              QueryNvidiaProfile() == GpuProfileState::Set ? "max performance" : "not set"); })
             .detach();
@@ -459,6 +460,7 @@ namespace pd
         state.tlsFingerprint = server_ ? server_->TlsFingerprint() : std::string();
         state.installing = installing_;
         state.setupIncomplete = setupIncomplete_;
+        state.gameQueue = gameQueue_;
         state.micNeedsRepair = micDriver_.NeedsRepair();
         state.autostart = AutostartEnabled(settings_);
         if (const auto release = updates_->NewerRelease())
@@ -503,6 +505,9 @@ namespace pd
             return;
         case ID_REMOVE_MIC:
             StartInstall(InstallJob::RemoveMic);
+            return;
+        case ID_GAME_QUEUE:
+            StartInstall(gameQueue_ == GameQueue::Short ? InstallJob::NormalGameQueue : InstallJob::ShortGameQueue);
             return;
         case ID_SETUP_CABLE:
             PromptInstallCable();
@@ -625,10 +630,12 @@ namespace pd
             return;
         installing_ = true;
         installJob_ = job;
-        const wchar_t *args = job == InstallJob::Mic         ? L"--install-mic"
-                              : job == InstallJob::RemoveMic ? L"--remove-mic"
-                              : job == InstallJob::Cable     ? L"--install-cable"
-                                                             : L"--install-driver";
+        const wchar_t *args = job == InstallJob::Mic               ? L"--install-mic"
+                              : job == InstallJob::RemoveMic       ? L"--remove-mic"
+                              : job == InstallJob::Cable           ? L"--install-cable"
+                              : job == InstallJob::ShortGameQueue  ? L"--short-game-queue"
+                              : job == InstallJob::NormalGameQueue ? L"--normal-game-queue"
+                                                                   : L"--install-driver";
         std::thread([this, args]
                     { PostMessageW(hwnd_, WM_DRIVER_DONE, RunElevatedAndWait(args), 0); })
             .detach();
@@ -667,6 +674,10 @@ namespace pd
             return;
         case InstallJob::Gamepad:
             ReportGamepadInstall();
+            return;
+        case InstallJob::ShortGameQueue:
+        case InstallJob::NormalGameQueue:
+            ReportGameQueue(succeeded);
             return;
         case InstallJob::Setup:
             FinishMonitorInstall(hwnd, succeeded);
@@ -708,6 +719,17 @@ namespace pd
         {
             Balloon(L"Microphone driver not enabled", std::wstring(L"The driver is ") + VddStateText(mic) + L". See the log (tray menu → Open log).", NIIF_WARNING);
         }
+    }
+
+    void Tray::ReportGameQueue(bool succeeded)
+    {
+        gameQueue_ = QueryGameQueue();
+        if (!succeeded)
+            Balloon(L"NVIDIA setting not changed", L"See the log (tray menu → Open log).", NIIF_WARNING);
+        else if (gameQueue_ == GameQueue::Short)
+            Balloon(L"Shorter wait in games", L"Start your game again to use it. It helps in DirectX 11 games that keep the graphics chip full; in newer games turn on Reflex.");
+        else
+            Balloon(L"NVIDIA setting restored", L"Games queue frames as they did before.");
     }
 
     void Tray::ReportGamepadInstall()

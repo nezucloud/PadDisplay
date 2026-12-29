@@ -29,11 +29,15 @@ class Connection(private val host: String, private val port: Int, private val tr
         fun onHostHello(version: Int, codec: Int, width: Int, height: Int, fps: Int, bitrateKbps: Int)
         fun onConfig(data: ByteArray, length: Int)
         fun onFrame(ptsUs: Long, keyframe: Boolean, data: ByteArray, offset: Int, length: Int)
+        fun onPatch(payload: ByteArray, length: Int, isMove: Boolean)
         fun onPing(rttUs: Int, bitrateKbps: Int)
         fun onError(code: Int, message: String)
         fun onRumble(index: Int, large: Int, small: Int)
         fun onNotice(message: String)
-        fun onLockState(frozen: Boolean) // the PC is locked and cannot be shown (true) or streaming again (false)
+        fun onCursorImage(image: CursorImage)
+        fun onCursorMove(visible: Boolean, x: Int, y: Int) // in pixels of the video frame
+        fun onLockState(locked: Boolean) // the PC waits for its password (true) or is signed in (false)
+        fun onSent() // writer thread: everything that was queued is written
         fun onClosed(connection: Connection, reason: String?) // reason null: closed on purpose, by close() or an error from the PC
     }
 
@@ -53,6 +57,13 @@ class Connection(private val host: String, private val port: Int, private val tr
     @Volatile var endedByBug = false
         private set
     private var reader: Thread? = null
+
+    /** Frames and patches come from two threads once the video has its own way. */
+    private val videoLock = Any()
+    private var videoUdp: VideoUdp? = null // reader thread only
+    private val assembler = FrameAssembler { frame, length ->
+        listener.onFrame(ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN).getLong(0), false, frame, 9, length - 9)
+    }
     @Volatile private var writer: Thread? = null
 
     fun start(hello: ByteArray) {
@@ -112,7 +123,10 @@ class Connection(private val host: String, private val port: Int, private val tr
             } else raw
             if (closed) return
             s.getOutputStream().apply { write(hello); flush() }
-            writer = Thread({ writeLoop(s) }, "pd-writer").apply { start() }
+            writer = Thread({ writeLoop(s) }, "pd-writer").apply {
+                priority = Thread.MAX_PRIORITY // touch, keys and acks: the PC waits for each of them
+                start()
+            }
 
             val input = DataInputStream(BufferedInputStream(s.getInputStream(), 256 shl 10))
             val header = ByteArray(Protocol.HEADER_SIZE)
@@ -140,22 +154,31 @@ class Connection(private val host: String, private val port: Int, private val tr
                     if (type == Protocol.FRAME) firstFrame = false
                 }
                 when (type) {
-                    Protocol.HOST_HELLO -> if (len >= 12) listener.onHostHello(
-                        pb.getShort(0).toInt() and 0xFFFF,
-                        payload[2].toInt() and 0xFF,
-                        pb.getShort(3).toInt() and 0xFFFF,
-                        pb.getShort(5).toInt() and 0xFFFF,
-                        payload[7].toInt() and 0xFF,
-                        pb.getInt(8),
-                    )
+                    Protocol.HOST_HELLO -> if (len >= 12) {
+                        synchronized(videoLock) { assembler.ignoreUntilKeyframe() }
+                        listener.onHostHello(
+                            pb.getShort(0).toInt() and 0xFFFF,
+                            payload[2].toInt() and 0xFF,
+                            pb.getShort(3).toInt() and 0xFFFF,
+                            pb.getShort(5).toInt() and 0xFFFF,
+                            payload[7].toInt() and 0xFF,
+                            pb.getInt(8),
+                        )
+                    }
                     Protocol.CONFIG -> listener.onConfig(payload, len)
                     Protocol.FRAME -> if (len > 9) {
                         val pts = pb.getLong(0)
-                        listener.onFrame(pts, (payload[8].toInt() and 1) != 0, payload, 9, len - 9)
+                        val keyframe = (payload[8].toInt() and 1) != 0
+                        synchronized(videoLock) {
+                            if (keyframe) assembler.onKeyframe()
+                            listener.onFrame(pts, keyframe, payload, 9, len - 9)
+                        }
                         // Ack after the frame is queued to the decoder; the host limits unacked frames,
                         // which keeps the network queue (and so latency) to a few frames.
                         send(Protocol.message(Protocol.FRAME_ACK, 8) { it.putLong(pts) })
                     }
+                    Protocol.PATCH, Protocol.MOVE -> synchronized(videoLock) { listener.onPatch(payload, len, type == Protocol.MOVE) }
+                    Protocol.VIDEO_KEY -> if (len >= 34 && trust != null) openVideoUdp(pb, raw)
                     Protocol.PING -> if (len >= 16) {
                         val hostTime = pb.getLong(0)
                         send(Protocol.message(Protocol.PONG, 8) { it.putLong(hostTime) })
@@ -163,6 +186,9 @@ class Connection(private val host: String, private val port: Int, private val tr
                     }
                     Protocol.RUMBLE -> if (len >= 3) listener.onRumble(
                         payload[0].toInt() and 0xFF, payload[1].toInt() and 0xFF, payload[2].toInt() and 0xFF)
+                    Protocol.CURSOR_MOVE -> if (len >= 5) listener.onCursorMove(
+                        (payload[0].toInt() and Protocol.CURSOR_VISIBLE) != 0, pb.getShort(1).toInt(), pb.getShort(3).toInt())
+                    Protocol.CURSOR_SHAPE -> CursorImage.read(pb, len)?.let { listener.onCursorImage(it) }
                     Protocol.NOTICE -> listener.onNotice(String(payload, 0, len, Charsets.UTF_8))
                     Protocol.LOCK_STATE -> if (len >= 1) listener.onLockState(payload[0].toInt() != 0)
                     Protocol.ERROR -> {
@@ -190,11 +216,37 @@ class Connection(private val host: String, private val port: Int, private val tr
             if (!closed) reason = "Internal error: ${e.message ?: e.javaClass.simpleName}"
         } finally {
             closed = true
+            videoUdp?.close()
             try { rawSocket?.close() } catch (_: IOException) {}
             try { socket?.close() } catch (_: IOException) {}
             writer?.interrupt()
             listener.onClosed(this, reason)
         }
+    }
+
+    private fun openVideoUdp(offer: ByteBuffer, tcp: Socket) {
+        videoUdp?.close()
+        videoUdp = try {
+            offer.position(0)
+            VideoUdp(offer, tcp.inetAddress, tcp.localAddress, videoLock, assembler, ::onVideoFailure)
+        } catch (e: IOException) {
+            Log.w(TAG, "no video over UDP: $e") // the PC gets no answer and stays with TCP
+            return
+        } finally {
+            offer.clear()
+        }
+        synchronized(videoLock) { assembler.startCounting() }
+        videoUdp?.let { udp ->
+            udp.start()
+            send(Protocol.message(Protocol.VIDEO_PORT, 2) { it.putShort(udp.port.toShort()) })
+        }
+    }
+
+    /** A bug in handling a frame, as for the reader thread: it ends this session, not the app. */
+    private fun onVideoFailure(e: Exception) {
+        Log.e(TAG, "video over UDP ended by an internal error", e)
+        endedByBug = true
+        Tls.hangUp(rawSocket)
     }
 
     private fun writeLoop(s: Socket) {
@@ -210,6 +262,7 @@ class Connection(private val host: String, private val port: Int, private val tr
                 // Coalesce whatever else is already queued into the same flush.
                 while (last !== bye) last = queue.poll()?.also { out.write(it) } ?: break
                 out.flush()
+                listener.onSent()
                 if (last === bye) {
                     closed = true // before the hang-up, so the reader takes the end for the goodbye it is
                     Tls.hangUp(rawSocket)

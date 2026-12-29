@@ -188,6 +188,23 @@ namespace pd
              p.mode.height, p.mode.hz);
     }
 
+    std::vector<DisplayMode> SavedVirtualModes()
+    {
+        std::vector<DisplayMode> modes;
+        FILE *f = nullptr;
+        if (_wfopen_s(&f, PlacementPath().c_str(), L"r, ccs=UTF-8") || !f)
+            return modes;
+        int tabletW = 0, tabletH = 0, x = 0, y = 0;
+        DisplayMode set;
+        while (fwscanf_s(f, L"%d %d %d %d %d %d %d", &tabletW, &tabletH, &x, &y, &set.width, &set.height, &set.hz) == 7)
+        {
+            modes.push_back({tabletW, tabletH, set.hz}); // what that tablet asks for
+            modes.push_back(set);                        // what the user set instead, usually the same
+        }
+        fclose(f);
+        return modes;
+    }
+
     bool LoadVirtualPlacement(int tabletW, int tabletH, VirtualPlacement &out)
     {
         FILE *f = nullptr;

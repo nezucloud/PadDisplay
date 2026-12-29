@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
@@ -45,6 +46,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     private lateinit var root: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var stats: TextView
+    private lateinit var pointer: PointerOverlay
     private lateinit var input: InputCapture
     private lateinit var gamepads: Gamepads
     private lateinit var keys: KeyForwarder
@@ -53,14 +55,17 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     private var mouseCapture = false  // the mouse sends raw movement (games) instead of pointing at the picture
     private var grabShortcuts = true  // also take the keys Android reserves for itself (needs ShortcutService)
     private var hostReady = false     // the PC has sent its hello: the connection is live
-    private var pcFrozen = false      // the PC is locked and we can't show it: offer (and auto-open) the password box
-    private lateinit var passwordButton: TextView // shown while frozen: reopens the box to type the PC's sign-in password
+    private var pcLocked = false      // the password box is up
     @Volatile
     private var decoder: VideoDecoder? = null // null while another app is in front: frames are acked and dropped
     @Volatile
+    private var instant: InstantDisplay? = null // the same place, when the picture is drawn straight onto the panel
     private var upscaler: Upscaler? = null    // between the decoder and the screen while the PC renders below the panel size
     private var renderScale = 100             // percent of the panel's resolution the PC is asked to render
     private var sharpUpscale = true           // upscale with GSR; off = the display hardware's plain stretch
+    private var instantDisplay = false
+    private var workHints: WorkHints? = null  // null = do not spend power to decode and draw sooner
+    private val inputClock = InputClock()
     private var connection: Connection? = null
     private var media: SessionMedia? = null
     private var hostTrust: HostTrust? = null       // shared by the video, audio, microphone and camera connections
@@ -125,6 +130,8 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         keepInBackground = prefs.getBoolean("background", true)
         renderScale = prefs.getInt("renderScale", 100)
         sharpUpscale = prefs.getBoolean("sharpUpscale", true)
+        instantDisplay = prefs.getBoolean("instantDisplay", false)
+        workHints = if (prefs.getBoolean("stayReady", false)) WorkHints(this) else null
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this)
@@ -141,10 +148,18 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         hideSystemUi()
 
         input = InputCapture(surfaceView) { msg -> connection?.send(msg) }
+        pointer = PointerOverlay(surfaceView)
+        input.onMousePointer = pointer::onTabletMouse
         input.mouseMode = prefs.getBoolean("mouseMode", false)
         surfaceView.setOnTouchListener { _, ev -> input.onTouch(ev) }
         surfaceView.setOnHoverListener { _, ev -> input.onHover(ev) }
         surfaceView.holder.addCallback(this)
+        // Android collects movement until the next vsync, up to a whole frame of delay. A touch asks for its own
+        // events at once (InputCapture.onTouch); this does it for pen hover, the mouse and controller sticks too.
+        if (Build.VERSION.SDK_INT >= 30) surfaceView.requestUnbufferedDispatch(
+            InputDevice.SOURCE_CLASS_POINTER or InputDevice.SOURCE_CLASS_TRACKBALL or
+                    InputDevice.SOURCE_CLASS_POSITION or InputDevice.SOURCE_CLASS_JOYSTICK
+        )
 
         deviceInput = prefs.getBoolean("deviceInput", true)
         grabShortcuts = prefs.getBoolean("grabShortcuts", true)
@@ -152,11 +167,14 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         input.deviceInput = deviceInput
         gamepads = Gamepads(this) { msg -> connection?.send(msg) }
         keys = KeyForwarder(root, gamepads, { msg -> connection?.send(msg) }, { passwordBox.isOpen }, { toggleMouseCapture() })
-        passwordBox = PasswordBox(this, root) { text -> connection?.send(Protocol.secureText(text, true)) }
+        passwordBox = PasswordBox(this, root, { text -> connection?.send(Protocol.secureText(text, true)) }, { finish() })
         if (deviceInput) {
             surfaceView.setOnGenericMotionListener { _, ev -> input.onGenericMotion(ev) }
-            surfaceView.setOnCapturedPointerListener { _, ev -> input.onCapturedPointer(ev) }
-            // The picture already shows the PC's pointer.
+            surfaceView.setOnCapturedPointerListener { _, ev ->
+                inputClock.happened(eventNs(ev)) // Android gives these to the view, past dispatchGenericMotionEvent
+                input.onCapturedPointer(ev)
+            }
+            // The PC's pointer is in the picture or on top of it (PointerOverlay); while the mouse moves, Android's takes its shape.
             surfaceView.pointerIcon = PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
             // Pointer capture is given to the focused view.
             surfaceView.isFocusable = true
@@ -186,15 +204,6 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
             visibility = View.GONE
         }
         addOverlay(mediaBadge, Gravity.TOP or Gravity.END) { setMargins(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12)) }
-        // Shown only while the picture is frozen because the PC is locked and the tablet cannot show that
-        // screen (the host sends LockState); tapping it opens the box to type the PC's sign-in password.
-        passwordButton = ui.text("🔑  Type PC password", 15f, R.color.pd_on_accent, bold = true).apply {
-            background = ui.ripple(ui.pill(ui.color(R.color.pd_accent)), 14)
-            setPadding(ui.dp(22), ui.dp(13), ui.dp(22), ui.dp(13))
-            visibility = View.GONE
-            setOnClickListener { passwordBox.show() }
-        }
-        addOverlay(passwordButton, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL) { setMargins(0, 0, 0, ui.dp(28)) }
     }
 
     private fun addOverlay(view: View, gravity: Int, margins: FrameLayout.LayoutParams.() -> Unit) {
@@ -215,7 +224,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
             hideSystemUi()
             applyMouseCapture() // Android drops the capture whenever the window loses focus
             attachKeys()
-            openPasswordDialogIfFrozen() // came back to the app while the PC is still locked: offer the box again
+            openPasswordBoxIfLocked() // the PC got locked while the app was in the background
         } else {
             // Another window has the keyboard now: stop asking for keys, and let go of the ones the PC thinks are held.
             KeyRouter.detach()
@@ -244,23 +253,38 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         ).show()
     }
 
-    override fun dispatchKeyEvent(ev: KeyEvent): Boolean = (deviceInput && keys.forward(ev)) || super.dispatchKeyEvent(ev)
+    override fun dispatchKeyEvent(ev: KeyEvent): Boolean {
+        inputClock.happened(ev.eventTime * 1_000_000)
+        return (deviceInput && keys.forward(ev)) || super.dispatchKeyEvent(ev)
+    }
 
-    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean =
-        (deviceInput && gamepads.onMotion(ev)) || super.dispatchGenericMotionEvent(ev)
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        inputClock.happened(eventNs(ev))
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        inputClock.happened(eventNs(ev))
+        return (deviceInput && gamepads.onMotion(ev)) || super.dispatchGenericMotionEvent(ev)
+    }
+
+    private fun eventNs(ev: MotionEvent) = if (Build.VERSION.SDK_INT >= 34) ev.eventTimeNanos else ev.eventTime * 1_000_000
+
+    override fun onSent() = inputClock.written(System.nanoTime())
 
     // ---- surface lifecycle drives the connection ------------------------------------------
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         setFrameRate(holder)
+        pointer.attach()
         root.removeCallbacks(statsTick)
         root.post(statsTick)
         if (sessionActive) {
             // Back from the background: the session kept running without a picture, so only the decoder is new.
-            attachDecoder(decoderSurface(holder.surface))
+            attachDecoder(newDecoder(holder.surface))
             return
         }
-        decoder = VideoDecoder(decoderSurface(holder.surface))
+        decoder = newDecoder(holder.surface)
         startSession()
     }
 
@@ -302,6 +326,9 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         var flags = Protocol.HELLO_RECONNECTS
         if (prefs.getBoolean("gamingMode", false)) flags = flags or Protocol.HELLO_GAMING_MODE
         if (prefs.getBoolean("onlyScreen", false)) flags = flags or Protocol.HELLO_ONLY_SCREEN
+        if (PointerOverlay.isSupported(surfaceView)) flags = flags or Protocol.HELLO_LOCAL_POINTER
+        if (instant != null) flags = flags or Protocol.HELLO_PATCHES // it is wanted, and this device can do it
+        flags = flags or Protocol.HELLO_VIDEO_UDP // the PC uses it only over Wi-Fi
         return Protocol.clientHello(w, h, metrics.densityDpi, supportedCodecs(), pin, refreshHz, flags, "${Build.MANUFACTURER} ${Build.MODEL}")
     }
 
@@ -340,8 +367,34 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         return u.inputSurface
     }
 
-    /** After the decoder: it must stop drawing into the upscaler's surface first. */
+    private fun newDecoder(screen: Surface): VideoDecoder {
+        instantDecoder(screen)?.let { return it }
+        val surface = decoderSurface(screen)
+        return VideoDecoder(surface, FrameClock(canSeeScreen = surface === screen) { msg -> connection?.send(msg) }, workHints)
+    }
+
+    /** Null when instant display is off or this device cannot do it. */
+    private fun instantDecoder(screen: Surface): VideoDecoder? {
+        if (!instantDisplay) return null
+        val clock = FrameClock(canSeeScreen = false) { msg -> connection?.send(msg) }
+        val size = surfaceView.holder.surfaceFrame
+        val display = try {
+            InstantDisplay(this, screen, size.width(), size.height(), displayRotation(), refreshHz, renderScale < 100 && sharpUpscale, clock, workHints)
+        } catch (e: Exception) {
+            Log.w("PadDisplay", "instant display unavailable, showing the picture through Android: $e")
+            return null
+        }
+        instant = display
+        return VideoDecoder(display.inputSurface, clock, workHints, drawnByApp = true)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun displayRotation() = windowManager.defaultDisplay.rotation
+
+    /** After the decoder: it must stop drawing into their surface first. */
     private fun releaseUpscaler() {
+        instant?.release()
+        instant = null
         upscaler?.release()
         upscaler = null
     }
@@ -356,12 +409,11 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     }
 
     /**
-     * A new decoder on the new surface, set up as the last one was. Frames up to the next keyframe cannot be decoded
+     * Sets up [d], a new decoder on the new surface, as the last one was. Frames up to the next keyframe cannot be decoded
      * (the PC never sends one by itself), so one is asked for right away. Runs on the UI thread once per return
      * from the background; the reader thread keeps acking frames meanwhile and only waits if a hello comes in now.
      */
-    private fun attachDecoder(surface: Surface) {
-        val d = VideoDecoder(surface)
+    private fun attachDecoder(d: VideoDecoder) {
         try {
             synchronized(streamLock) {
                 if (streamCodec != 0) {
@@ -391,6 +443,8 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         upscaler?.setViewSize(width, height)
+        instant?.setView(width, height, displayRotation())
+        pointer.setSizes(videoW, videoH, width, height)
     }
 
     /**
@@ -415,6 +469,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         root.removeCallbacks(statsTick)
+        pointer.detach()
         if (keepInBackground && !isFinishing && sessionActive) {
             // Another app is in front, or the screen went off: only the picture stops. Audio, microphone, camera
             // and the PC's virtual monitor stay as they are.
@@ -431,6 +486,8 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         reconnectStartedMs = 0L // a later session starts with its own minute of retries
         everConnected = false
         hostReady = false
+        forgetLockState()
+        pointer.hide()
         KeyRouter.detach()
         keys.releaseAll()
         wifiLock?.release()
@@ -461,6 +518,8 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
      */
     private fun reconnectLater(reason: String) {
         connection = null
+        forgetLockState()
+        pointer.hide()
         val now = SystemClock.uptimeMillis()
         if (reconnectStartedMs == 0L) {
             Log.i("PadDisplay", "connection lost ($reason): reconnecting")
@@ -483,9 +542,9 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     }
 
     override fun onDestroy() {
-        passwordBox.dismiss() // don't leak the window
-        closeSession() // ended while in the background, where the surface was already gone
+        closeSession() // ended while in the background, where the surface was already gone; also closes the password box
         KeyRouter.detach()
+        pointer.release()
         input.release()
         gamepads.release()
         super.onDestroy()
@@ -528,6 +587,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
             hostReady = true
             attachKeys()
             fitSurface()
+            pointer.setSizes(videoW, videoH, surfaceView.width, surfaceView.height) // surfaceChanged corrects it if fitSurface resizes
             if (deviceInput) gamepads.announce()
         }
         try {
@@ -535,6 +595,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
                 streamCodec = codec
                 streamFps = fps
                 upscaler?.setVideoSize(width, height)
+                instant?.restart()
                 decoder?.configure(codec, width, height, fps)
             }
         } catch (e: Exception) {
@@ -551,6 +612,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
 
     override fun onFrame(ptsUs: Long, keyframe: Boolean, data: ByteArray, offset: Int, length: Int) {
         bytesReceived += length
+        instant?.expectFrame()
         decoder?.let { if (it.broken) rebuildDecoder(it) }
         val ok = try {
             decoder?.queueFrame(data, offset, length, ptsUs, keyframe) ?: true
@@ -562,6 +624,11 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
             gotFirstFrame = true
             runOnUiThread { if (!showStats) stats.visibility = View.GONE }
         }
+    }
+
+    override fun onPatch(payload: ByteArray, length: Int, isMove: Boolean) {
+        bytesReceived += length
+        instant?.addPatch(payload, length, isMove)
     }
 
     /**
@@ -619,33 +686,41 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         runOnUiThread { gamepads.onRumble(index, large, small) }
     }
 
+    override fun onCursorImage(image: CursorImage) = pointer.setImage(image)
+
+    override fun onCursorMove(visible: Boolean, x: Int, y: Int) = pointer.move(visible, x, y)
+
     override fun onNotice(message: String) {
         runOnUiThread { Toast.makeText(this, "PadDisplay: $message", Toast.LENGTH_LONG).show() }
     }
 
-    // The PC is locked and the tablet can't show that screen (frozen) → offer the password box; the unlock that
-    // follows a correct password arrives here as frozen=false and dismisses it. Only a v5 host sends this, so
+    // The PC is locked → open the password box, whatever picture is behind it; the unlock that follows a correct
+    // password arrives here as locked=false and dismisses it. Only a v5 host sends this, so
     // receiving it is itself proof the host can type the password. It cannot be told from the host's version: when
     // the tablet connects while already locked the host never sent HostHello (capture is refused on the secure
-    // desktop). When frozen, auto-open the box so the user need not hunt for a button; the button stays as a way
-    // back if they dismiss it.
-    override fun onLockState(frozen: Boolean) {
+    // desktop).
+    override fun onLockState(locked: Boolean) {
         runOnUiThread {
-            pcFrozen = frozen
-            passwordButton.visibility = if (frozen) View.VISIBLE else View.GONE
-            if (frozen) {
+            pcLocked = locked
+            if (locked) {
                 if (!gotFirstFrame) stats.text = "PC locked — type your password" // not "Connecting…": we are connected
-                openPasswordDialogIfFrozen()
+                openPasswordBoxIfLocked()
             } else {
-                passwordBox.dismiss() // signed in / streaming again
+                passwordBox.dismiss() // signed in
             }
         }
     }
 
-    // Open the box by itself when the PC is frozen on the sign-in screen - but only while the window is actually
-    // in front (showing a dialog on a backgrounded activity throws). onWindowFocusChanged reopens it on return.
-    private fun openPasswordDialogIfFrozen() {
-        if (pcFrozen && !isFinishing && hasWindowFocus()) passwordBox.show()
+    // Open the box by itself when the PC is locked - but only while the window is actually
+    // in front (showing a dialog on a backgrounded activity throws). onWindowFocusChanged opens it on return.
+    private fun openPasswordBoxIfLocked() {
+        if (pcLocked && !isFinishing && hasWindowFocus()) passwordBox.show()
+    }
+
+    // Nobody can close the box, and without a link it leads nowhere. The PC tells every new session whether it is locked.
+    private fun forgetLockState() {
+        pcLocked = false
+        passwordBox.dismiss()
     }
 
     override fun onClosed(connection: Connection, reason: String?) {
@@ -691,6 +766,8 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
 
     private val statsTick = object : Runnable {
         override fun run() {
+            // Turning the tablet upside down changes neither the view nor its size, so nothing else says it.
+            instant?.setView(surfaceView.width, surfaceView.height, displayRotation())
             val now = SystemClock.uptimeMillis()
             val d = decoder
             if (d != null && lastStatsMs != 0L) {
@@ -709,9 +786,10 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
                 @Suppress("DEPRECATION")
                 val panelHz = windowManager.defaultDisplay.refreshRate.roundToInt()
                 val a = media?.audio
+                val inputTook = inputClock.takeReport()?.let { (middle, slow) -> String.format(" · input out in %.1f ms (slow %.1f)", middle, slow) } ?: ""
                 val line = String.format(
-                    "%s %dx%d · %.0f fps (panel %d Hz) · %.1f Mbps (cap %.0f) · RTT %.1f ms · decode %.1f ms%s%s%s · %s",
-                    codecName, videoW, videoH, fps, panelHz, mbps, hostKbps / 1000f, rttUs / 1000f, decMs, upscaled,
+                    "%s %dx%d · %.0f fps (panel %d Hz) · %.1f Mbps (cap %.0f) · RTT %.1f ms · decode %.1f ms%s%s%s%s · %s",
+                    codecName, videoW, videoH, fps, panelHz, mbps, hostKbps / 1000f, rttUs / 1000f, decMs, upscaled, inputTook,
                     if (dropped > 0) " · skipped $dropped" else "",
                     if (a != null) String.format(
                         " · audio buffer %d/%d ms, speed %+.2f%%, underruns %d, dropped %d ms",

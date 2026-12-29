@@ -17,14 +17,16 @@ import android.widget.ProgressBar
 import android.widget.TextView
 
 /**
- * A box to type the PC's Windows password into when the tablet cannot show its locked sign-in screen.
+ * A box to type the PC's Windows password into while the PC is locked.
  * The text is sent over the (encrypted) link and the PC types it into the sign-in field; nothing is kept
- * here. While the box is up, key events belong to it ([isOpen]), so they are not forwarded. UI thread.
+ * here. While the box is up, key events belong to it ([isOpen]), so they are not forwarded. It cannot be closed by hand: without
+ * the password there is nothing to see. Back leaves the PC instead ([leave]). UI thread.
  */
 class PasswordBox(
     private val activity: Activity,
     private val anchor: View, // only to post the timeout on
     private val send: (String) -> Unit,
+    private val leave: () -> Unit,
 ) {
 
     private companion object {
@@ -35,7 +37,7 @@ class PasswordBox(
     private var field: EditText? = null
     private var status: TextView? = null  // a hint / error line under the field
     private var spinner: View? = null     // the "Signing in…" row, shown while waiting for the PC to verify
-    private var buttons: View? = null     // the Cancel / Send row
+    private var sendButton: View? = null
     private var submitting = false        // a password was sent and we are waiting to see if it unlocks the PC
     private val verifyTimeout = Runnable { onVerifyTimedOut() } // fires if no unlock arrives after sending
 
@@ -66,7 +68,12 @@ class PasswordBox(
             addView(status.apply { setPadding(0, ui.dp(10), 0, 0) })
             addView(spinner)
         }
-        val box = AlertDialog.Builder(activity).setView(content).create()
+        val box = object : AlertDialog(activity) {
+            @Deprecated("Deprecated in Java")
+            override fun onBackPressed() = leave()
+        }
+        box.setView(content)
+        box.setCancelable(false)
         dialog = box
         this.field = field
         this.status = status
@@ -76,12 +83,15 @@ class PasswordBox(
         box.setOnDismissListener {
             anchor.removeCallbacks(verifyTimeout)
             submitting = false
-            dialog = null; this.field = null; this.status = null; this.spinner = null; buttons = null
+            dialog = null; this.field = null; this.status = null; this.spinner = null; sendButton = null
             field.text.clear()
         }
-        val row = buttonRow(ui, box)
-        buttons = row
-        content.addView(row)
+        val sendButton = ui.primaryButton("Send") { submit() }
+        this.sendButton = sendButton
+        content.addView(
+            sendButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(18) }
+        )
         try {
             box.show()
             field.requestFocus()
@@ -102,18 +112,6 @@ class PasswordBox(
         addView(ui.text("Signing in…", 15f, R.color.pd_text2).apply { setPadding(ui.dp(14), 0, 0, 0) })
     }
 
-    // Styled like the connect screen: a tonal Cancel and an accent Send.
-    private fun buttonRow(ui: Ui, box: AlertDialog) = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL
-        setPadding(0, ui.dp(18), 0, 0)
-        addView(
-            ui.tonalButton("Cancel") { box.dismiss() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        addView(ui.primaryButton("Send") { submit() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(10) })
-    }
-
     // Send the typed password and switch the box to a "Signing in…" state: the PC types it into the sign-in
     // screen and, if it is right, unlocks - which arrives back as LockState(false) and dismisses the box. If no
     // unlock comes within the timeout, the password was wrong (or did not take), so we show an error and let the
@@ -129,10 +127,9 @@ class PasswordBox(
         send(text)
         submitting = true
         status?.visibility = View.GONE
-        buttons?.visibility = View.GONE
+        sendButton?.visibility = View.GONE
         field?.isEnabled = false
         spinner?.visibility = View.VISIBLE
-        dialog?.setCancelable(false) // don't let a stray back/tap drop it mid-verify; the timeout restores control
         anchor.removeCallbacks(verifyTimeout)
         anchor.postDelayed(verifyTimeout, VERIFY_TIMEOUT_MS)
     }
@@ -141,9 +138,8 @@ class PasswordBox(
         if (!submitting) return
         submitting = false
         spinner?.visibility = View.GONE
-        buttons?.visibility = View.VISIBLE
+        sendButton?.visibility = View.VISIBLE
         field?.apply { isEnabled = true; text.clear(); requestFocus() }
-        dialog?.setCancelable(true)
         showError("That didn't work. Check the password and try again.")
     }
 
@@ -151,7 +147,7 @@ class PasswordBox(
         status?.apply { text = message; visibility = View.VISIBLE }
     }
 
-    /** The password worked, the PC unlocked on its own, or the window is going away. */
+    /** The password worked, the PC unlocked on its own, the link broke, or the window is going away. */
     fun dismiss() {
         anchor.removeCallbacks(verifyTimeout)
         dialog?.dismiss()

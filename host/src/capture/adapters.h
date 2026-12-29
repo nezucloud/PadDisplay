@@ -33,7 +33,6 @@ namespace pd
     bool FindAdapterByName(const std::wstring &name, CaptureTarget &target);
 
     // Creates a D3D11 device on the given adapter with video support (needed by both encoders).
-    // gamingMode raises this process's GPU scheduling priority from high to realtime.
-    bool CreateDevice(IDXGIAdapter1 *adapter, bool gamingMode, ComPtr<ID3D11Device> &device, ComPtr<ID3D11DeviceContext> &ctx);
+    bool CreateDevice(IDXGIAdapter1 *adapter, ComPtr<ID3D11Device> &device, ComPtr<ID3D11DeviceContext> &ctx);
 
 } // namespace pd

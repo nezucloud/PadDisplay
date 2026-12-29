@@ -40,6 +40,14 @@ namespace pd
     // Waits until a read would not block: 1 readable, 0 timed out, -1 error. With TLS, bytes that were
     // already received and are waiting in the TLS layer count as readable; the socket alone would not show them.
     int WaitReadable(Conn &c, long timeoutUs);
+    // What TCP had to send again since the connection was made: every time, what comes after it waits for a round trip or more.
+    struct ResentData
+    {
+        uint64_t bytes = 0;
+        uint64_t ofBytes = 0;  // sent altogether
+        uint32_t timeouts = 0; // the slow kind: nothing after the loss arrived to reveal it
+    };
+    ResentData ResentOn(SOCKET s); // all 0 where Windows cannot tell
     void TuneSocket(SOCKET s, bool lowLatencyVideo);
     // A socket handle that a child process inherits keeps the connection (or the port) open after we close it.
     void NoInherit(SOCKET s);

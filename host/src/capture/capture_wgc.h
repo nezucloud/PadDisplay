@@ -5,6 +5,7 @@
 // would look at (see Session::SetupPipeline). Whole frames only, no dirty rectangles: Desktop Duplication stays the first choice.
 #pragma once
 #include <d3d11.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -33,11 +34,14 @@ namespace pd
         // Waits (on an event) up to timeoutMs for a newer frame and copies it into dst, which is as big as the monitor and B8G8R8A8.
         // Lost: the monitor went away or changed size, so the capture has to be built again.
         Result Next(UINT timeoutMs, ID3D11DeviceContext *ctx, ID3D11Texture2D *dst);
+        // When Windows drew the last frame taken, on the NowUs clock.
+        uint64_t FrameDrawnUs() const { return frameDrawnUs_; }
 
     private:
         struct Impl;
         explicit WgcSource(std::unique_ptr<Impl> impl);
         std::unique_ptr<Impl> impl_;
+        uint64_t frameDrawnUs_ = 0;
     };
 
 } // namespace pd

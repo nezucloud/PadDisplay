@@ -19,7 +19,7 @@ An Android tablet as a real extended monitor for a Windows PC, plus its keyboard
    - Prefer gather I/O (`WSASend` with several buffers) over concatenating into a temporary buffer.
 3. **Do not undo what is already tuned for latency.** Read the code before changing any of it:
    - Capture changed rectangles only (DXGI Desktop Duplication, `DuplicateOutput1`), copied into the encoder's own texture on the GPU.
-   - NVENC ultra-low-latency, no B-frames, infinite GOP, CBR with a one-frame VBV, synchronous encode with a one-texture ring; Media Foundation as the fallback for Intel and AMD.
+   - NVENC ultra-low-latency, no B-frames, infinite GOP, CBR with a one-frame VBV, synchronous encode with a one-texture ring; Intel directly through oneVPL (`encoder_intel.cpp`: no frame held back, a frame at most 1.5 times the average); Media Foundation for AMD and as the fallback for Intel.
    - Ack-based flow control (`maxFramesInFlight`) and adaptive bitrate, so a slow link drops frames instead of building a queue.
    - `TCP_NODELAY`, DSCP marking, the 20 ms keepalive, a Wi-Fi high-performance lock on the tablet.
    - MediaCodec low-latency keys and Qualcomm vendor keys, and skipping straight to the newest decoded frame.

@@ -14,16 +14,26 @@ namespace pd
         int wifiBitrateMbps = 25;       // cap for Wi-Fi clients
         int minBitrateMbps = 4;         // adaptive floor
         bool adaptive = true;           // lower bitrate when frames queue up
+        bool fastMotion = false;        // smaller, softer frames while the whole picture moves, so they arrive sooner; see motion_rate.h
+        bool autoFramesInFlight = true; // as many unacked frames as the link's delay calls for; off = always maxFramesInFlight
         int maxFramesInFlight = 3;      // frames sent but not yet acked by the tablet; bounds network queueing
         bool wifiQos = false;           // qWAVE audio/video tagging; off: some routers drop the tagged frames
+        bool quietWifi = true;          // no background scans while streaming over the PC's Wi-Fi; see quiet_wifi.h
+        // auto: over Wi-Fi, once TCP keeps losing packets | 1: from the start | 0: never. See video_udp.h
+        std::wstring udpVideo = L"auto";
         std::wstring codec = L"auto";   // auto (H.264 on USB, HEVC on Wi-Fi) | hevc | h264
         int maxFps = 240;               // ceiling; the tablet picks its refresh rate (e.g. 60 or 120)
-        std::wstring encoder = L"auto"; // auto | nvenc | mf
+        std::wstring encoder = L"auto"; // auto = the maker's own (NVENC, Intel) | mf | amd (not tested)
         std::wstring gpu = L"auto";     // auto | the name of one GPU (tray menu "Encode on"): which GPU renders the virtual monitor, and so encodes it
         int nvencPreset = 0;            // 0 = auto, 1 (fastest) .. 7 (best quality)
         bool gamingMode = false;        // realtime GPU priority: a game using the whole GPU cannot starve capture/encode.
                                         // Chosen in the tablet app; this value is for apps older than protocol v3 and --dump
+        bool autoGpuPriority = true;    // the same, only once frames wait for a busy GPU and its memory is not nearly full; see gpu_pressure.h
         bool drawCursor = true;
+        bool localPointer = true;   // a tablet that can draws the pointer itself, ahead of the video; off = always in the picture
+        bool instantPatches = true; // small changes go ahead of the video, to a tablet that can draw them at once (instant display)
+        // The virtual monitor refreshes twice as fast as the tablet: auto (tablets up to 90 Hz) | 1 | 0. See monitor_rate.h
+        std::wstring fastMonitor = L"auto";
         bool matchClientResolution = true;
         bool monitorOnlyWhileConnected = true; // the virtual monitor (the driver device) is switched off while no tablet is connected, so Windows
                                                // shows only the real screens; on when a tablet connects, off again when it leaves
@@ -52,6 +62,7 @@ namespace pd
         bool preSignInAccess = false;          // a LocalSystem service serves the tablet before anyone signs in (at boot / after sign-out),
                                                // Wi-Fi + TLS only, so the tablet can sign in from a cold boot. Installed by --install-service.
                                                // The largest surface (always-on System listener); off by default. Security-relevant (SECURITY.md)
+        bool atSignInScreen = false;           // not stored: this process serves the sign-in screen itself (RunLogonHost), so nobody is signed in
         bool checkForUpdates = true;           // ask GitHub for a newer release at start and once a day (SECURITY.md: what is sent)
         std::wstring skippedVersion;           // the release tag the user chose "Skip this version" for: no alert for it
         uint32_t lastUpdateCheck = 0;          // unix seconds: a PC restarted often still asks GitHub at most once a day

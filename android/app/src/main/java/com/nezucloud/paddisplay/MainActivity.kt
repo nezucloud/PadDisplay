@@ -176,6 +176,12 @@ class MainActivity : Activity() {
         ui.addRow(display, toggle("Sharp upscaling",
             "Upscales with the GPU (Snapdragon GSR, works on Snapdragon and MediaTek). Off = plain stretch, the least delay. Only used below Native.",
             "sharpUpscale", true))
+        ui.addRow(display, toggle("Instant display (experimental)",
+            "Draws straight onto the screen instead of waiting for Android to show each picture: much less delay, but fast movement can show a cut (tearing).",
+            "instantDisplay", false))
+        ui.addRow(display, toggle("Stay ready for the next picture (experimental)",
+            "Asks for faster processor cores while pictures arrive and, with Instant display, keeps the graphics chip awake for them. Each picture is shown sooner, which helps most in games. Costs battery and warmth.",
+            "stayReady", false))
         ui.addRow(display, labelled("Wi-Fi power mode while streaming", choiceList("wifiMode", 1, listOf(
             1 to "High performance (recommended)",
             2 to "Low latency (may stall a few seconds when connecting on some devices)",
