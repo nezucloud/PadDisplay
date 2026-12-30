@@ -1,6 +1,7 @@
 // PadDisplay by Nezucloud. Copyright (c) 2026 Nezucloud.
 // SPDX-License-Identifier: MIT
 #include "session.h"
+#include "display/securedesktop.h"
 #include "encoder/gpu_select.h"
 #include "log.h"
 #include "monitor_rate.h"
@@ -50,6 +51,7 @@ namespace pd
     // 1 ready, 0 retry later, -1 fatal.
     int Session::SetupPipeline()
     {
+        duplicationGpu_.clear(); // until ChooseCaptureAdapter knows it for the monitor as it is now
         CaptureTarget t;
         if (!FindOutput(gdiName_, t))
             return 0; // display still settling
@@ -58,8 +60,7 @@ namespace pd
             return -1;
         target_ = t;
 
-        HRESULT hr = wgc ? capture_.InitWgc(device_.Get(), gdiName_, settings_.drawCursor, unsigned(std::max(1, 500 / fps_)))
-                         : capture_.Init(device_.Get(), t.output.Get(), settings_.drawCursor, pointer_.get());
+        const HRESULT hr = wgc ? StartWgc() : capture_.Init(device_.Get(), t.output.Get(), settings_.drawCursor, pointer_.get());
         if (pointer_)
         {
             if (SUCCEEDED(hr) && !wgc)
@@ -67,14 +68,9 @@ namespace pd
             else
                 pointer_->Hide(); // Windows.Graphics.Capture draws it into the frames; a secure desktop's is not ours to show
         }
-        secureDesktop_ = hr == E_ACCESSDENIED;
+        NoteCaptureStart(hr, wgc);
         if (FAILED(hr))
         {
-            static int logged = 0;
-            if (logged++ < 5 || hr != E_ACCESSDENIED)
-                LOGI("session: %s failed 0x%08lx%s", wgc ? "Windows.Graphics.Capture" : "DuplicateOutput", hr,
-                     hr == DXGI_ERROR_UNSUPPORTED ? " (Desktop Duplication cannot see the monitor from this GPU: using Windows.Graphics.Capture)" : hr == E_ACCESSDENIED ? " (secure desktop / UAC prompt active)"
-                                                                                                                                                                         : "");
             if (hr == DXGI_ERROR_UNSUPPORTED && !wgc)
                 wgcOnly_ = true; // the next try builds it the other way
             return 0;
@@ -91,6 +87,22 @@ namespace pd
         return StartEncoder(t.vendorId) ? 1 : -1;
     }
 
+    void Session::NoteCaptureStart(HRESULT hr, bool wgc)
+    {
+        // Windows.Graphics.Capture never says why it failed.
+        secureDesktop_ = hr == E_ACCESSDENIED || (wgc && FAILED(hr) && (SessionIsLocked() || SecureDesktopIsUp()));
+        if (SUCCEEDED(hr))
+            wgcFailures_.Worked();
+        else if (wgc && !secureDesktop_)
+            wgcFailures_.Failed();
+        const bool alreadyLogged = std::exchange(captureError_, hr) == hr; // a locked PC can fail the same way all night
+        if (SUCCEEDED(hr) || alreadyLogged)
+            return;
+        LOGI("session: %s failed 0x%08lx%s", wgc ? "Windows.Graphics.Capture" : "DuplicateOutput", hr,
+             hr == DXGI_ERROR_UNSUPPORTED ? " (Desktop Duplication cannot see the monitor from this GPU: using Windows.Graphics.Capture)" : hr == E_ACCESSDENIED ? " (secure desktop / UAC prompt active)"
+                                                                                                                                                                 : "");
+    }
+
     // Desktop Duplication needs the adapter this process finds the monitor under to be the one that renders it. DXGI lists the monitor
     // under whichever adapter Windows' GPU preference for this program picks (always so in only-screen mode), which is not always the
     // GPU the virtual monitor was put on: every AcquireNextFrame then fails. Windows.Graphics.Capture does not care, so it takes over.
@@ -102,7 +114,10 @@ namespace pd
         // Windows could not say which GPU renders the monitor: it is the one it was asked to put it on.
         if (!renderKnown && wgcOnly_ && !chosenGpu_.empty())
             renderKnown = FindAdapterByName(chosenGpu_, render);
-        const bool wgc = wgcOnly_ || (renderKnown && render.adapterName != t.adapterName);
+        const bool otherGpu = renderKnown && render.adapterName != t.adapterName;
+        const bool wgc = wgcOnly_ || otherGpu;
+        if (otherGpu && settings_.displayOverride.empty()) // a display the user named stays on its GPU
+            duplicationGpu_ = t.adapterName;
         if (wgc && renderKnown)
         {
             t.adapter = render.adapter;
@@ -110,6 +125,24 @@ namespace pd
             t.adapterName = render.adapterName;
         }
         return wgc;
+    }
+
+    HRESULT Session::StartWgc()
+    {
+        if (signInScreenUp_)
+        {
+            capture_ = DesktopCapture(); // it would show nothing; the lock-screen capture draws into the encoder's texture meanwhile
+            return E_ACCESSDENIED;
+        }
+        if (SessionIsLocked() && wgcFailures_.TooEarlyWhileLocked(NowUs()))
+            return captureError_;
+        std::optional<WaitingPing> waiting; // measured on a PC in standby: it took 8 s
+        if (conn_.s != INVALID_SOCKET)
+            waiting.emplace(conn_, sendMutex_);
+        const HRESULT hr = capture_.InitWgc(device_.Get(), gdiName_, settings_.drawCursor, unsigned(std::max(1, 500 / fps_)));
+        if (FAILED(hr) && SessionIsLocked())
+            wgcFailures_.FailedWhileLocked(NowUs());
+        return hr;
     }
 
     bool Session::EnsureDevice(const CaptureTarget &t, bool wgc)
@@ -385,7 +418,9 @@ namespace pd
             }
             if (!Heartbeat(now))
                 return false;
-            SendLockState(NeedsPassword()); // two flags to read; it sends only a change
+            // Windows.Graphics.Capture just stops when the sign-in screen comes up: go and show that the other way.
+            if (signInScreenUp_ && capture_.UsesWgc())
+                return true;
             if (now - lastSecondUs_ >= 1000000)
             {
                 AdaptBitrate(now);

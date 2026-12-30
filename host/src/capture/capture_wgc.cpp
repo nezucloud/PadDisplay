@@ -142,6 +142,14 @@ namespace pd
             std::atomic<bool> itemClosed_{false};
         };
 
+        // Logged once until it changes: on a locked PC the same failure can repeat all night. Session thread only.
+        void NoteStart(const char *lastStep, HRESULT hr)
+        {
+            static HRESULT last = S_OK;
+            if (std::exchange(last, hr) != hr && FAILED(hr))
+                LOGI("wgc: %s failed (0x%08lx)", lastStep, hr);
+        }
+
     } // namespace
 
     struct WgcSource::Impl
@@ -152,6 +160,7 @@ namespace pd
         winrt::event_token arrived{}, closed{};
         std::shared_ptr<FrameSlot> slot = std::make_shared<FrameSlot>();
         int width = 0, height = 0;
+        const char *step = ""; // what was tried last, for the log
 
         ~Impl()
         {
@@ -165,10 +174,12 @@ namespace pd
 
         void Open(HMONITOR monitor, ID3D11Device *device)
         {
+            step = "CreateForMonitor"; // seen to fail for half a minute while Explorer hung
             item = CaptureItemFor(monitor);
             const auto size = item.Size();
             width = size.Width;
             height = size.Height;
+            step = "CreateFreeThreaded";
             pool = wgc::Direct3D11CaptureFramePool::CreateFreeThreaded(WinrtDeviceFor(device), DirectXPixelFormat::B8G8R8A8UIntNormalized, kPoolFrames, size);
             arrived = pool.FrameArrived([slot = slot](wgc::Direct3D11CaptureFramePool const &source, EventArgs const &)
                                         {
@@ -176,6 +187,7 @@ namespace pd
             if (frame) slot->Offer(std::move(frame)); });
             closed = item.Closed([slot = slot](wgc::GraphicsCaptureItem const &, EventArgs const &)
                                  { slot->OnItemClosed(); });
+            step = "CreateCaptureSession";
             session = pool.CreateCaptureSession(item);
         }
 
@@ -188,6 +200,7 @@ namespace pd
                         { session.IsBorderRequired(false); });
             const bool paced = IfAvailable([&]
                                            { session.MinUpdateInterval(std::chrono::milliseconds(minIntervalMs)); });
+            step = "StartCapture";
             session.StartCapture();
             LOGI("wgc: capturing %dx%d%s", width, height, paced ? "" : " (this Windows caps the rate at about 60 fps)");
         }
@@ -203,6 +216,7 @@ namespace pd
     {
         IfAvailable([]
                     { winrt::init_apartment(winrt::apartment_type::multi_threaded); }); // already initialised on most threads: that is fine
+        auto impl = std::make_unique<Impl>();
         try
         {
             HMONITOR monitor = FindMonitor(gdiName);
@@ -211,14 +225,14 @@ namespace pd
                 LOGI("wgc: monitor %ls not found", gdiName.c_str());
                 return nullptr;
             }
-            auto impl = std::make_unique<Impl>();
             impl->Open(monitor, device);
             impl->Start(cursor, minIntervalMs);
+            NoteStart(impl->step, S_OK);
             return std::unique_ptr<WgcSource>(new WgcSource(std::move(impl)));
         }
         catch (winrt::hresult_error const &e)
         {
-            LOGI("wgc: not available (0x%08x)", unsigned(e.code().value));
+            NoteStart(impl->step, e.code());
         }
         catch (...)
         {

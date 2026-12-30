@@ -25,7 +25,11 @@ object Protocol {
     const val CAM_STATE = 0x0A         // camera connection: u8 active (a PC app has the webcam open)
     const val CAM_KEYFRAME_REQ = 0x0B  // camera connection: the host needs an IDR
     const val MIC_STATE = 0x0C         // microphone connection: u8 active (a PC app records from the virtual microphone)
-    const val LOCK_STATE = 0x0D        // u8 locked: the PC waits for its password, so show the password box (v5)
+    const val LOCK_STATE = 0x0D        // u8 LOCK_*: what a PC that takes its password from this tablet shows (v5)
+    const val LOCK_NONE = 0            // signed in
+    const val LOCK_SIGN_IN = 1         // the password field is up; hosts up to v0.5.0 send this for the clock too
+    const val LOCK_CLOCK = 2           // Windows' clock covers it, in this tablet's picture: the user can swipe it away
+    const val LOCK_CLOCK_ELSEWHERE = 3 // the clock covers it, on a screen this tablet does not show
     const val CURSOR_SHAPE = 0x0E      // u8 slot, u16 width, u16 height, i16 hotX, i16 hotY, BGRA pixels or none (see CursorImage)
     const val CURSOR_MOVE = 0x0F       // u8 flags (bit0 = visible), i16 x, i16 y in pixels of the video frame
     const val CURSOR_VISIBLE = 1

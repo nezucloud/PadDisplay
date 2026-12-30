@@ -85,6 +85,17 @@ class ProtocolTest {
     }
 
     @Test
+    fun `every lock state has the value the host gives it`() {
+        val body = Regex("""enum class LockScreen : uint8_t\s*\{(.*?)\};""", RegexOption.DOT_MATCHES_ALL).find(header)!!.groupValues[1]
+        val states = Regex("""^\s*(\w+)\s*=\s*(\d+)""", RegexOption.MULTILINE).findAll(body).associate { it.groupValues[1] to it.groupValues[2].toInt() }
+        val expected = mapOf(
+            "Unlocked" to Protocol.LOCK_NONE, "SignIn" to Protocol.LOCK_SIGN_IN,
+            "Clock" to Protocol.LOCK_CLOCK, "ClockElsewhere" to Protocol.LOCK_CLOCK_ELSEWHERE
+        )
+        assertEquals(expected, states)
+    }
+
+    @Test
     fun `the protocol version is the host's`() {
         val version = Regex("""kProtocolVersion = (\d+)""").find(header)!!.groupValues[1].toInt()
         assertEquals(version, Protocol.VERSION)

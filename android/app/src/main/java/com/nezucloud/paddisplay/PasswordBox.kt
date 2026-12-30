@@ -19,8 +19,9 @@ import android.widget.TextView
 /**
  * A box to type the PC's Windows password into while the PC is locked.
  * The text is sent over the (encrypted) link and the PC types it into the sign-in field; nothing is kept
- * here. While the box is up, key events belong to it ([isOpen]), so they are not forwarded. It cannot be closed by hand: without
- * the password there is nothing to see. Back leaves the PC instead ([leave]). UI thread.
+ * here. While the box is up, key events belong to it ([isOpen]), so they are not forwarded. At the sign-in screen it cannot be
+ * closed by hand: without the password there is nothing to do there. Back leaves the PC instead ([leave]). While the PC still
+ * shows its clock, Back closes the box, so that the user can swipe the clock away. UI thread.
  */
 class PasswordBox(
     private val activity: Activity,
@@ -42,6 +43,14 @@ class PasswordBox(
     private val verifyTimeout = Runnable { onVerifyTimedOut() } // fires if no unlock arrives after sending
 
     val isOpen get() = dialog != null
+
+    /** What the PC shows (Protocol.LOCK_*). */
+    var lockState = Protocol.LOCK_NONE
+        set(value) {
+            val fieldCameUp = value == Protocol.LOCK_SIGN_IN && field != value
+            field = value
+            if (fieldCameUp && submitting) waitForUnlock() // only now does the PC type the password
+        }
 
     fun show() {
         if (dialog != null) return // already up
@@ -70,7 +79,7 @@ class PasswordBox(
         }
         val box = object : AlertDialog(activity) {
             @Deprecated("Deprecated in Java")
-            override fun onBackPressed() = leave()
+            override fun onBackPressed() = if (lockState == Protocol.LOCK_CLOCK) dismiss() else leave()
         }
         box.setView(content)
         box.setCancelable(false)
@@ -130,6 +139,10 @@ class PasswordBox(
         sendButton?.visibility = View.GONE
         field?.isEnabled = false
         spinner?.visibility = View.VISIBLE
+        waitForUnlock()
+    }
+
+    private fun waitForUnlock() {
         anchor.removeCallbacks(verifyTimeout)
         anchor.postDelayed(verifyTimeout, VERIFY_TIMEOUT_MS)
     }
@@ -140,11 +153,22 @@ class PasswordBox(
         spinner?.visibility = View.GONE
         sendButton?.visibility = View.VISIBLE
         field?.apply { isEnabled = true; text.clear(); requestFocus() }
-        showError("That didn't work. Check the password and try again.")
+        showError(
+            when (lockState) {
+                Protocol.LOCK_CLOCK -> "The PC still shows its lock screen, so it did not take the password. Press Back, swipe up on the picture, then try again."
+                Protocol.LOCK_CLOCK_ELSEWHERE -> "The PC still shows its lock screen, so it did not take the password. Try again."
+                else -> "That didn't work. Check the password and try again."
+            }
+        )
     }
 
     private fun showError(message: String) {
         status?.apply { text = message; visibility = View.VISIBLE }
+    }
+
+    /** The clock is back in the picture: make room for it, unless the user is in the middle of something here. */
+    fun dismissIfUnused() {
+        if (!submitting && field?.text.isNullOrEmpty()) dismiss()
     }
 
     /** The password worked, the PC unlocked on its own, the link broke, or the window is going away. */

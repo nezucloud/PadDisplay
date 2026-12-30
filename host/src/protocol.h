@@ -34,8 +34,7 @@ namespace pd
         CamState = 0x0A,       // camera connection: u8 active. 1 = a PC app has the webcam open, so capture; 0 = nobody does, stop (v4)
         CamKeyframeReq = 0x0B, // camera connection: empty; the host could not decode, send an IDR (v4)
         MicState = 0x0C,       // microphone connection: u8 active. 1 = a PC app records from the virtual microphone, so capture; 0 = nobody does, stop (v4)
-        LockState = 0x0D,      // u8 locked. 1 = the PC is locked / at the sign-in screen and takes the password from the tablet, so show
-                               // the password box; 0 = signed in again. Only sent to a v5+ client (v5)
+        LockState = 0x0D,      // u8 LockScreen: what a PC that takes its password from the tablet shows. Only sent to a v5+ client (v5)
         CursorShape = 0x0E,    // u8 slot (0..31), u16 width, u16 height, i16 hotX, i16 hotY, then B8G8R8A8 pixels, or none when the tablet
                                // got this image into that slot before. Only to a client with HelloLocalPointer, which draws the pointer itself
         CursorMove = 0x0F,     // u8 flags (bit0 = visible), i16 x, i16 y: the pointer's hot spot, in pixels of the video frame
@@ -102,6 +101,14 @@ namespace pd
         HelloLocalPointer = 8,
         HelloPatches = 16,
         HelloVideoUdp = 32
+    };
+    // The payload of LockState. Tablets up to v0.5.0 know only zero and "anything else": show the password box.
+    enum class LockScreen : uint8_t
+    {
+        Unlocked = 0,
+        SignIn = 1,        // the password field is up, or nobody can tell
+        Clock = 2,         // the clock covers it, and this tablet shows the clock: the user can swipe it away
+        ClockElsewhere = 3 // the clock covers it, on a screen this tablet does not show
     };
     // HostClosed and Replaced end a session on purpose: a tablet must not reconnect after them.
     enum ErrorCode : uint8_t

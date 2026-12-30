@@ -34,6 +34,7 @@ namespace pd
         DisplayMode mode{};
     };
     bool CurrentPlacement(const std::wstring &gdiName, VirtualPlacement &out); // false if not attached
+    bool IsMainDisplay(const std::wstring &gdiName);                           // asks user32 only: cheap enough to repeat
     void SaveVirtualPlacement(int tabletW, int tabletH, const VirtualPlacement &p);
     bool LoadVirtualPlacement(int tabletW, int tabletH, VirtualPlacement &out);
     // Every mode those tablets use, so that none is dropped from the driver's list.

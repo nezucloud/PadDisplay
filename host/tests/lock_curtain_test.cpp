@@ -3,6 +3,7 @@
 #include "secure/lock_curtain.h"
 
 #include <cstdio>
+#include <utility>
 
 using namespace pd;
 
@@ -25,10 +26,11 @@ namespace
     struct LockedPc
     {
         unsigned clockAtMs = 0;
+        bool dark = false; // its screen is off: no clock until something wakes it
         int clickThatCounts = 1;
 
         unsigned nowMs = 0, signInAtMs = kNever;
-        int clicks = 0;
+        int clicks = 0, wakes = 0;
 
         bool SignInUp() const { return nowMs >= signInAtMs; }
 
@@ -38,13 +40,22 @@ namespace
                                     { return SignInUp(); },
                                     [this]
                                     { return Click(); },
+                                    [this]
+                                    { Wake(); },
                                     [this](unsigned ms)
                                     { nowMs += ms; }});
         }
 
+        void Wake()
+        {
+            ++wakes;
+            if (std::exchange(dark, false))
+                clockAtMs = nowMs + 800; // measured: 789 ms
+        }
+
         bool Click()
         {
-            if (nowMs < clockAtMs || SignInUp())
+            if (dark || nowMs < clockAtMs || SignInUp())
                 return false;
             if (++clicks == clickThatCounts)
                 signInAtMs = nowMs + 300;
@@ -69,6 +80,22 @@ namespace
         Expect("the field gets time to take the focus", pc.nowMs >= pc.signInAtMs + 300);
     }
 
+    void ADarkScreenIsWokenForItsClock()
+    {
+        LockedPc pc;
+        pc.dark = true;
+        Expect("a dark screen is woken and its clock lifted", pc.Lift());
+        Expect("the clock of a woken screen is clicked once", pc.clicks == 1);
+        Expect("the tablet still waits by then", pc.nowMs <= 3000);
+    }
+
+    void AClockThatIsThereNeedsNoWaking()
+    {
+        LockedPc pc;
+        pc.Lift();
+        Expect("a clock that is there needs no waking", pc.wakes == 0);
+    }
+
     void AClockThatIsStillComingIsWaitedFor()
     {
         LockedPc pc;
@@ -90,7 +117,7 @@ namespace
         pc.clockAtMs = kNever;
         Expect("without a clock nothing is ready", !pc.Lift());
         Expect("without a clock nothing is clicked", pc.clicks == 0);
-        Expect("without a clock the wait is short", pc.nowMs <= 1000);
+        Expect("without a clock the wait is short", pc.nowMs <= 3000);
     }
 
     void AClockThatStaysIsGivenUp()
@@ -98,7 +125,7 @@ namespace
         LockedPc pc;
         pc.clickThatCounts = 1000;
         Expect("a clock that stays is no sign-in screen", !pc.Lift());
-        Expect("a clock that stays is given up", pc.nowMs <= 3000);
+        Expect("a clock that stays is given up", pc.nowMs <= 5000);
     }
 
 } // namespace
@@ -107,6 +134,8 @@ int main()
 {
     ASignInScreenThatIsUpIsUsedAtOnce();
     OneClickLiftsTheClock();
+    ADarkScreenIsWokenForItsClock();
+    AClockThatIsThereNeedsNoWaking();
     AClockThatIsStillComingIsWaitedFor();
     ALostClickIsRepeated();
     AnUnlockedPcIsLeftAloneSoon();

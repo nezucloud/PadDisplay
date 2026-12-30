@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // The Windows security settings that only-screen mode and the lock screen run into.
 #pragma once
+#include <atomic>
 
 namespace pd
 {
@@ -21,7 +22,17 @@ namespace pd
     // there (E_ACCESSDENIED / ERROR_ACCESS_DENIED), and only a System helper on that desktop can reach
     // it. The session uses this to tell the tablet the truth ("the PC is locked") instead of blaming a
     // UAC prompt, and to decide whether to hand capture and input to that helper.
-    void SetSessionLocked(bool locked); // called from the tray window proc only
+    void SetSessionLocked(bool locked); // called from the tray window's thread only
     bool SessionIsLocked();
+    bool AskWindowsIfLocked(); // for the start: a PC that was locked before PadDisplay ran sends no message about it
+
+    // Blocks until SessionIsLocked() is no longer [was], [stop] is set (then call WakeLockWaiters), or timeoutMs have passed
+    // (0 = no limit).
+    void WaitForLockChange(bool was, unsigned timeoutMs, const std::atomic<bool> &stop);
+    void WakeLockWaiters();
+
+    // The sign-in screen or a UAC prompt has the PC's input. While a locked PC shows only its clock, or its screen is off, it has not.
+    // A quick call into Windows, but not one for every frame.
+    bool SecureDesktopIsUp();
 
 } // namespace pd

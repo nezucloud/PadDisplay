@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(PadDisplayHost VERSION 0.5.0 LANGUAGES CXX RC)
+project(PadDisplayHost VERSION 0.5.1 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,6 +54,7 @@ add_executable(PadDisplay WIN32
     src/session/session.cpp
     src/session/session_stream.cpp
     src/session/session_input.cpp
+    src/session/session_lock.cpp
     src/session/server.cpp
     src/session/monitor_off.cpp
     src/session/parameter_sets.cpp
@@ -171,9 +172,10 @@ add_executable(motion_rate_test EXCLUDE_FROM_ALL tests/motion_rate_test.cpp src/
 add_executable(lock_curtain_test EXCLUDE_FROM_ALL tests/lock_curtain_test.cpp src/secure/lock_curtain.cpp)
 add_executable(patch_order_test EXCLUDE_FROM_ALL tests/patch_order_test.cpp ../android/app/src/main/cpp/patch_order.cpp)
 add_executable(encode_watch_test EXCLUDE_FROM_ALL tests/encode_watch_test.cpp)
+add_executable(wgc_failures_test EXCLUDE_FROM_ALL tests/wgc_failures_test.cpp)
 add_executable(early_changes_test EXCLUDE_FROM_ALL tests/early_changes_test.cpp src/capture/early_changes.cpp src/capture/patch_maker.cpp src/capture/patch_area.cpp src/capture/scroll_finder.cpp src/encoder/patch_codec.cpp src/log.cpp)
 target_link_libraries(early_changes_test PRIVATE d3d11)
-set(UNIT_TESTS patch_order_test encode_watch_test early_changes_test lock_curtain_test link_speed_test adb_devices_test motion_rate_test gpu_pressure_test audiomix_test jitterbuffer_test cammailbox_test settings_test gpu_select_test realtime_test childprocess_test cursorshape_test parameter_sets_test camframe_test update_test vddmodes_test screen_delay_test flow_control_test monitor_rate_test stream_rate_test patch_test scroll_finder_test frame_pieces_test)
+set(UNIT_TESTS patch_order_test encode_watch_test wgc_failures_test early_changes_test lock_curtain_test link_speed_test adb_devices_test motion_rate_test gpu_pressure_test audiomix_test jitterbuffer_test cammailbox_test settings_test gpu_select_test realtime_test childprocess_test cursorshape_test parameter_sets_test camframe_test update_test vddmodes_test screen_delay_test flow_control_test monitor_rate_test stream_rate_test patch_test scroll_finder_test frame_pieces_test)
 foreach(test ${UNIT_TESTS})
     target_include_directories(${test} PRIVATE src)
     target_compile_definitions(${test} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

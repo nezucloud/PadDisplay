@@ -43,7 +43,8 @@ namespace pd
         InputInjector(bool elevated, std::function<void(const char *)> notice);
         ~InputInjector();
 
-        void SetTarget(const RECT &desktopRect);
+        void SetTarget(const RECT &desktopRect); // where the picture is on the desktop; ends Pause
+        void Pause();                            // lifts everything and drops all input: nobody sees where it would land
         // While set, input that the host may need to replay on a secure desktop is offered here: clicks,
         // cursor moves and keys. The session points this at the System-level helper (see uacrelay.*), which
         // drops anything not on a UAC prompt or the locked sign-in screen. Windows does not refuse injection
@@ -83,6 +84,7 @@ namespace pd
         void SendMouse(DWORD flags, POINT pt, DWORD data = 0);
         void SendMouseRel(DWORD flags, LONG dx = 0, LONG dy = 0, DWORD data = 0); // no jump to a position
         void NoteButton(int button, bool down);
+        void LiftAll();
         void SendKey(uint16_t code, bool down);
         // UIPI blocks input to a higher-integrity (elevated) window from a normal process; the call then
         // fails with ERROR_ACCESS_DENIED. [ok] is the SendInput / InjectSyntheticPointerInput result and
@@ -95,6 +97,7 @@ namespace pd
         bool toldElevation_ = false;                              // the elevation notice was sent; cleared by the next injection that lands
         std::mutex mutex_;
         RECT rect_{0, 0, 1, 1};
+        bool paused_ = false;
         HSYNTHETICPOINTERDEVICE touchDev_ = nullptr;
         HSYNTHETICPOINTERDEVICE penDev_ = nullptr;
         std::array<Contact, kMaxContacts> contacts_{};

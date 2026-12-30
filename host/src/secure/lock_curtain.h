@@ -13,6 +13,7 @@ namespace pd
     {
         std::function<bool()> signInScreenUp;
         std::function<bool()> click; // clicks the clock; false: it is not there
+        std::function<void()> wake;  // switches a dark screen on: Windows shows the clock only then
         std::function<void(unsigned)> sleepMs;
     };
 

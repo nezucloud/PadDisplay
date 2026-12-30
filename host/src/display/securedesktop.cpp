@@ -5,8 +5,12 @@
 #include "settings.h"
 
 #include <windows.h>
+#include <wtsapi32.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 
 namespace pd
 {
@@ -55,14 +59,69 @@ namespace pd
         return elevated;
     }
 
-    // Set from the tray message thread, read from the session thread: a plain atomic is enough (no
-    // ordering with other state), and it never blocks a hot thread.
+    // Set from the tray message thread, read from the session threads: an atomic, so reading it never blocks a hot
+    // thread. The mutex is only for those who wait for a change.
     namespace
     {
         std::atomic<bool> g_sessionLocked{false};
+        std::mutex g_lockMutex;
+        std::condition_variable g_lockChanged;
+    } // namespace
+
+    void SetSessionLocked(bool locked)
+    {
+        {
+            std::lock_guard lock(g_lockMutex);
+            if (g_sessionLocked == locked)
+                return;
+            g_sessionLocked = locked;
+        }
+        g_lockChanged.notify_all();
+        LOGI("lock: the PC was %s", locked ? "locked" : "unlocked");
     }
-    void SetSessionLocked(bool locked) { g_sessionLocked.store(locked, std::memory_order_relaxed); }
+
     bool SessionIsLocked() { return g_sessionLocked.load(std::memory_order_relaxed); }
+
+    bool AskWindowsIfLocked()
+    {
+        WTSINFOEXW *info = nullptr;
+        DWORD size = 0;
+        if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, reinterpret_cast<LPWSTR *>(&info), &size))
+            return false;
+        const bool locked = info->Level == 1 && info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+        WTSFreeMemory(info);
+        return locked;
+    }
+
+    void WaitForLockChange(bool was, unsigned timeoutMs, const std::atomic<bool> &stop)
+    {
+        const auto done = [&]
+        { return stop || g_sessionLocked != was; };
+        std::unique_lock lock(g_lockMutex);
+        if (timeoutMs == 0)
+            g_lockChanged.wait(lock, done);
+        else
+            g_lockChanged.wait_for(lock, std::chrono::milliseconds(timeoutMs), done);
+    }
+
+    void WakeLockWaiters()
+    {
+        {
+            std::lock_guard lock(g_lockMutex); // a waiter between its check and its sleep would miss the call
+        }
+        g_lockChanged.notify_all();
+    }
+
+    bool SecureDesktopIsUp()
+    {
+        const HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+        if (!desktop)
+            return GetLastError() == ERROR_ACCESS_DENIED; // only Windows itself may open it
+        wchar_t name[32] = {};
+        const bool secure = GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), nullptr) && _wcsicmp(name, L"Winlogon") == 0;
+        CloseDesktop(desktop);
+        return secure;
+    }
 
     bool AllowUacClicksOnTablet()
     {
