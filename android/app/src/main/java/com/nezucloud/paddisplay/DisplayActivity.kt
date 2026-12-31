@@ -55,7 +55,10 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     private var mouseCapture = false  // the mouse sends raw movement (games) instead of pointing at the picture
     private var grabShortcuts = true  // also take the keys Android reserves for itself (needs ShortcutService)
     private var hostReady = false     // the PC has sent its hello: the connection is live
-    private var pcLocked = false      // the password box is up
+    private var lockState = Protocol.LOCK_NONE // what a locked PC shows
+    private var pressesBeforeClock = 0
+    private var typingOnPc = false // the user got past the PC's clock with a keyboard, so the password goes into the PC's own field
+    private lateinit var lockHint: TextView    // over the PC's clock: how to get to the password
     @Volatile
     private var decoder: VideoDecoder? = null // null while another app is in front: frames are acked and dropped
     @Volatile
@@ -204,6 +207,15 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
             visibility = View.GONE
         }
         addOverlay(mediaBadge, Gravity.TOP or Gravity.END) { setMargins(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12)) }
+        lockHint = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            background = ui.pill(0xE0101418.toInt())
+            textSize = 15f
+            setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(14))
+            visibility = View.GONE
+            setOnClickListener { passwordBox.show() } // the PC gets past its clock by itself then
+        }
+        addOverlay(lockHint, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL) { setMargins(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(28)) }
     }
 
     private fun addOverlay(view: View, gravity: Int, margins: FrameLayout.LayoutParams.() -> Unit) {
@@ -695,33 +707,48 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
     }
 
     // The PC is locked → open the password box, whatever picture is behind it; the unlock that follows a correct
-    // password arrives here as locked=false and dismisses it. Only a v5 host sends this, so
-    // receiving it is itself proof the host can type the password. It cannot be told from the host's version: when
-    // the tablet connects while already locked the host never sent HostHello (capture is refused on the secure
-    // desktop).
-    override fun onLockState(locked: Boolean) {
+    // password arrives here as LOCK_NONE and dismisses it. While the PC's clock is in the picture the box stays away: it
+    // would cover what the user has to swipe. Only a v5 host sends this, so receiving it is itself proof the host can type
+    // the password. It cannot be told from the host's version: when the tablet connects while already locked the host
+    // never sent HostHello (capture is refused on the secure desktop).
+    override fun onLockState(state: Int) {
         runOnUiThread {
-            pcLocked = locked
-            if (locked) {
-                if (!gotFirstFrame) stats.text = "PC locked — type your password" // not "Connecting…": we are connected
-                openPasswordBoxIfLocked()
-            } else {
-                passwordBox.dismiss() // signed in
-            }
+            showLockState(state)
+            if (state != Protocol.LOCK_NONE && !gotFirstFrame) stats.text = "PC locked" // not "Connecting…": we are connected
         }
+    }
+
+    private fun showLockState(state: Int) {
+        typingOnPc = when (state) {
+            Protocol.LOCK_NONE, Protocol.LOCK_CLOCK -> false
+            else -> typingOnPc || (lockState == Protocol.LOCK_CLOCK && keys.pressesSent != pressesBeforeClock)
+        }
+        if (state == Protocol.LOCK_CLOCK) pressesBeforeClock = keys.pressesSent
+        lockState = state
+        passwordBox.lockState = state
+        showLockHint()
+        when (state) {
+            Protocol.LOCK_NONE -> passwordBox.dismiss()
+            Protocol.LOCK_CLOCK -> passwordBox.dismissIfUnused()
+            else -> openPasswordBoxIfLocked()
+        }
+    }
+
+    private fun showLockHint() {
+        lockHint.text = if (typingOnPc) "PC locked. Type the password, or tap here for a password box" else "PC locked. Swipe up, or tap here to type the password"
+        lockHint.visibility = if (typingOnPc || lockState == Protocol.LOCK_CLOCK) View.VISIBLE else View.GONE
     }
 
     // Open the box by itself when the PC is locked - but only while the window is actually
     // in front (showing a dialog on a backgrounded activity throws). onWindowFocusChanged opens it on return.
+    // Never under somebody who types on a keyboard: it would take the rest of a password whose start is on the PC already.
     private fun openPasswordBoxIfLocked() {
-        if (pcLocked && !isFinishing && hasWindowFocus()) passwordBox.show()
+        val wanted = lockState != Protocol.LOCK_NONE && lockState != Protocol.LOCK_CLOCK && !typingOnPc
+        if (wanted && !isFinishing && hasWindowFocus()) passwordBox.show()
     }
 
-    // Nobody can close the box, and without a link it leads nowhere. The PC tells every new session whether it is locked.
-    private fun forgetLockState() {
-        pcLocked = false
-        passwordBox.dismiss()
-    }
+    // Without a link the box leads nowhere. The PC tells every new session whether it is locked.
+    private fun forgetLockState() = showLockState(Protocol.LOCK_NONE)
 
     override fun onClosed(connection: Connection, reason: String?) {
         if (reason == null) return // closed on purpose: by this app, or by the PC with an error it shows

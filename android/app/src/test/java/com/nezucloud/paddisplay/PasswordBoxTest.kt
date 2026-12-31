@@ -155,6 +155,67 @@ class PasswordBoxTest {
         assertTrue(box.isOpen)
     }
 
+    private fun pressBack() {
+        @Suppress("DEPRECATION")
+        ShadowDialog.getLatestDialog().onBackPressed()
+        idle(1)
+    }
+
+    @Test
+    fun `back closes it while the PC shows its clock`() {
+        box.lockState = Protocol.LOCK_CLOCK
+        box.show()
+        pressBack()
+        assertFalse(box.isOpen)
+        assertEquals(0, left)
+    }
+
+    @Test
+    fun `the password is not blamed while the clock is still up`() {
+        for (clock in listOf(Protocol.LOCK_CLOCK, Protocol.LOCK_CLOCK_ELSEWHERE)) {
+            box.lockState = clock
+            box.show()
+            field().setText("right")
+            press("Send")
+            idle(8001)
+            assertTrue(texts().any { it.startsWith("The PC still shows its lock screen") })
+            assertFalse(texts().any { it.startsWith("That didn't work") })
+            box.dismiss()
+            idle(1)
+        }
+    }
+
+    @Test
+    fun `the wait for the unlock starts over when the password field comes up`() {
+        box.lockState = Protocol.LOCK_CLOCK
+        box.show()
+        field().setText("secret")
+        press("Send")
+        idle(5000)
+        box.lockState = Protocol.LOCK_SIGN_IN
+        idle(5000)
+        assertFalse("still waiting", field().isEnabled)
+        idle(3001)
+        assertTrue(texts().any { it.startsWith("That didn't work") })
+    }
+
+    @Test
+    fun `a clock that comes back clears an unused box`() {
+        box.show()
+        box.dismissIfUnused()
+        idle(1)
+        assertFalse(box.isOpen)
+    }
+
+    @Test
+    fun `a clock that comes back leaves a started password alone`() {
+        box.show()
+        field().setText("sec")
+        box.dismissIfUnused()
+        idle(1)
+        assertTrue(box.isOpen)
+    }
+
     @Test
     fun `dismissing a closed box does nothing`() {
         box.dismiss()

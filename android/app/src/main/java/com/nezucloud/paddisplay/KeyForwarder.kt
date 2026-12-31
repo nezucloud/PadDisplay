@@ -26,6 +26,10 @@ class KeyForwarder(
     private val pressed = BooleanArray(0x200) // PC scancodes sent as down and not yet up, lifted if focus is lost mid-chord
     private var repeatCode = 0
 
+    /** How many key presses went to the PC so far, repeats included. */
+    var pressesSent = 0
+        private set
+
     // Held modifiers and lock keys are not repeated, as on a real keyboard.
     private val noRepeat = intArrayOf(
         0x1D, 0x2A, 0x36, 0x38, 0x3A, 0x45, 0x46, Protocol.KEY_EXTENDED or 0x1D,
@@ -103,6 +107,7 @@ class KeyForwarder(
 
     private fun sendKey(code: Int, down: Boolean) {
         if (code in pressed.indices) pressed[code] = down
+        if (down) pressesSent++
         send(Protocol.message(Protocol.KEY, 3) {
             it.put((if (down) Protocol.KEY_DOWN else 0).toByte())
             it.putShort(code.toShort())

@@ -36,7 +36,7 @@ class Connection(private val host: String, private val port: Int, private val tr
         fun onNotice(message: String)
         fun onCursorImage(image: CursorImage)
         fun onCursorMove(visible: Boolean, x: Int, y: Int) // in pixels of the video frame
-        fun onLockState(locked: Boolean) // the PC waits for its password (true) or is signed in (false)
+        fun onLockState(state: Int) // Protocol.LOCK_*: does the PC wait for its password, and what covers the field
         fun onSent() // writer thread: everything that was queued is written
         fun onClosed(connection: Connection, reason: String?) // reason null: closed on purpose, by close() or an error from the PC
     }
@@ -190,7 +190,7 @@ class Connection(private val host: String, private val port: Int, private val tr
                         (payload[0].toInt() and Protocol.CURSOR_VISIBLE) != 0, pb.getShort(1).toInt(), pb.getShort(3).toInt())
                     Protocol.CURSOR_SHAPE -> CursorImage.read(pb, len)?.let { listener.onCursorImage(it) }
                     Protocol.NOTICE -> listener.onNotice(String(payload, 0, len, Charsets.UTF_8))
-                    Protocol.LOCK_STATE -> if (len >= 1) listener.onLockState(payload[0].toInt() != 0)
+                    Protocol.LOCK_STATE -> if (len >= 1) listener.onLockState(payload[0].toInt())
                     Protocol.ERROR -> {
                         val code = if (len > 0) payload[0].toInt() and 0xFF else 0
                         val text = if (len > 1) String(payload, 1, len - 1, Charsets.UTF_8) else "Error $code"

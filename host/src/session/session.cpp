@@ -26,6 +26,7 @@ namespace pd
         constexpr uint64_t kPingIntervalUs = 500000;
         constexpr uint64_t kSilenceLimitUs = 10000000;      // the tablet stopped answering
         constexpr int kPipelineRetries = 150;               // about 30 s, for a mode switch
+        constexpr unsigned kEndScreenRestoreMs = 5000;      // a retry that has just got the screens back watches them for 1.5 s and may correct them
         constexpr uint64_t kKeepRealScreensOffUs = 2000000; // Windows re-applies its own layout within this after a change
         constexpr DWORD kRealScreensPollMs = 250;           // a moment after a change is when it does: 8 wakeups per watch
         constexpr DWORD kMonitorSwitchOnMs = 15000;
@@ -77,6 +78,7 @@ namespace pd
             recvThread_.join();
         if (inputThread_.joinable())
             inputThread_.join();
+        EndLockThread();
         EndLayoutThread();
         gamepads_.reset(); // its rumble threads send on the socket
         if (qos_)
@@ -145,26 +147,6 @@ namespace pd
             status_(L"Error: " + Widen(text));
     }
 
-    // Not only while the sign-in screen itself is up. A locked PC first covers it with a clock, on its main screen, and leaves the
-    // others empty: the tablet showed nothing until somebody swiped there. And not only while that screen cannot be shown: on a
-    // tablet without a keyboard its password field is of no use.
-    bool Session::NeedsPassword() const
-    {
-        return lockControl_ && uacClick_ && (SessionIsLocked() || settings_.atSignInScreen);
-    }
-
-    void Session::SendLockState(bool locked)
-    {
-        if (hello_.version < 5)
-            return; // older tablets have no password box to offer
-        const int state = locked ? 1 : 0;
-        if (state == lockStateSent_)
-            return; // only on change: no per-iteration traffic
-        lockStateSent_ = state;
-        const uint8_t b = uint8_t(state);
-        Send(Msg::LockState, &b, 1);
-    }
-
     void Session::SendError(ErrorCode code, const char *text)
     {
         LOGI("session error %d: %s", code, text);
@@ -194,11 +176,21 @@ namespace pd
         Teardown(); // every way out, so a monitor switched on above is switched off again
     }
 
-    // Chooses the stream format and the GPU, switches the virtual monitor on and attaches it, arranges the real screens. Slow
-    // (seconds): the caller keeps the tablet waiting with pings. false = the session cannot go on (the tablet has been told).
+    // Slow (seconds): the caller keeps the tablet waiting with pings. false = the session cannot go on (the tablet has been told).
     bool Session::PrepareDisplay()
     {
         ChooseStreamFormat();
+        if (!ArrangeScreens())
+            return false;
+        PrepareWifi();
+        if (!flowControl_ && conn_.s != INVALID_SOCKET)
+            LOGI("session: client speaks protocol v%u, no flow control (update the tablet app)", hello_.version);
+        return true;
+    }
+
+    // Chooses the GPU, switches the virtual monitor on and attaches it, arranges the real screens.
+    bool Session::ArrangeScreens()
+    {
         ChooseMonitorGpu();
         VirtualDisplay vd;
         bool switchedOn = false;
@@ -219,6 +211,7 @@ namespace pd
         DisplayMode active{};
         if (!AttachMonitor(want, active))
             return false;
+        ShareMonitorName();
         StartSecureDesktopHelp();
         WatchLayoutWhileStarting();
         if (active.hz >= 10 && active.hz < fps_)
@@ -229,10 +222,58 @@ namespace pd
         monitorHz_ = active.hz;
         LOGI("session: %ls %dx%d@%d, codec %s, cap %d kbps (%s)", gdiName_.c_str(), active.width, active.height, active.hz,
              codec_ == CodecHEVC ? "HEVC" : "H.264", maxBitrateKbps_, usb_ ? "USB" : "Wi-Fi");
-        PrepareWifi();
-        if (!flowControl_ && conn_.s != INVALID_SOCKET)
-            LOGI("session: client speaks protocol v%u, no flow control (update the tablet app)", hello_.version);
         return true;
+    }
+
+    bool Session::NeedsOtherGpu() const
+    {
+        return wgcFailures_.NeedsOtherGpu() && !secureDesktop_ && movedToGpu_.empty() && !duplicationGpu_.empty();
+    }
+
+    // Windows.Graphics.Capture does not start, so nobody sees anything: in only-screen mode the PC's own screens are off too. It was
+    // needed only because the monitor is on a GPU Desktop Duplication cannot see from here (gaming mode), so the monitor goes to the
+    // other one. Slow (seconds), like a new connection. false = the session cannot go on (the tablet has been told).
+    bool Session::MoveToOtherGpu()
+    {
+        LOGI("session: Windows.Graphics.Capture does not start: moving the virtual monitor to %ls", duplicationGpu_.c_str());
+        SendNotice("Windows does not let PadDisplay capture the screen on this GPU. Switching to the other one; this takes a few seconds.");
+        std::optional<WaitingPing> waiting;
+        if (conn_.s != INVALID_SOCKET)
+            waiting.emplace(conn_, sendMutex_);
+        movedToGpu_ = duplicationGpu_;
+        if (input_)
+            input_->Pause(); // the PC's own screens come back where the picture was, and the tablet does not show them
+        TakeMonitorOff();
+        ForgetCaptureTroubles();
+        if (stop_ || !ArrangeScreens())
+            return false;
+        CaptureTarget moved;
+        if (input_ && FindOutput(gdiName_, moved))
+            input_->SetTarget(moved.desktopRect); // not only once capture works: a PC locked meanwhile needs the keyboard for its password
+        return true;
+    }
+
+    // The PC as it is without a tablet, ready for ArrangeScreens to start over.
+    void Session::TakeMonitorOff()
+    {
+        EndLayoutThread();
+        layoutEnding_ = false; // it has ended: ArrangeScreens starts another
+        if (OwnsMonitor())
+            SaveMonitorPlacement();
+        if (onlyScreen_)
+            EndOnlyScreenMode(false);
+        SwitchVirtualMonitorOff(gdiName_);
+        CancelScreenRestore(); // ArrangeScreens switches the PC's own screens off again
+        WaitScreenRestore(kEndScreenRestoreMs);
+    }
+
+    // What went wrong on one GPU says nothing about the next.
+    void Session::ForgetCaptureTroubles()
+    {
+        wgcOnly_ = false;
+        wgcFailures_ = {};
+        encodeFailures_ = {};
+        captureLostInRow_ = captureLostNoFrame_ = 0;
     }
 
     void Session::ChooseStreamFormat()
@@ -490,6 +531,13 @@ namespace pd
                 SendError(ErrEncoder, "Could not start capture/encoding on the PC. See the host log.");
                 break;
             }
+            if (NeedsOtherGpu())
+            {
+                if (!MoveToOtherGpu())
+                    break;
+                failures = 0;
+                continue;
+            }
             if (r == 0)
             {
                 // Windows can switch the real screens on while the PC is locked (a display that wakes, the sign-in screen), and
@@ -533,6 +581,8 @@ namespace pd
                                   { RecvLoop(); });
         inputThread_ = std::thread([this]
                                    { InputLoop(); });
+        lockThread_ = std::thread([this]
+                                  { LockLoop(); });
     }
 
     void Session::StartPointerFeed()
@@ -552,7 +602,7 @@ namespace pd
         if (!StreamLockScreen(reason, streamed))
             return false;
 
-        const bool offerPasswordBox = NeedsPassword();
+        const bool offerPasswordBox = NeedsPassword(); // the lock thread offers it
         // The "sign in on the PC itself" notice contradicts an open password box, so send it only when no
         // box is offered; when the box is up, the tablet's own box status tells the user what to do.
         if (!streamed && secureDesktop_ && told != reason && !offerPasswordBox)
@@ -567,7 +617,6 @@ namespace pd
         }
         if (streamed)
             told = Told::None; // streaming again: a later freeze should re-notify
-        SendLockState(offerPasswordBox);
         if (!Heartbeat(NowUs()))
             return false;
         if (!streamed)
@@ -626,6 +675,7 @@ namespace pd
     void Session::Teardown()
     {
         stop_ = true;
+        EndLockThread();
         pointer_.reset();
         EndLockCapture();
         if (recvThread_.joinable())
@@ -639,7 +689,7 @@ namespace pd
         gamepads_.reset();         // unplugs the virtual controllers
         EndAs(SessionEnd::Failed); // no reason given (the test mode's time ran out): put everything back at once
         const SessionEnd why = end_;
-        const bool ownMonitor = conn_.s != INVALID_SOCKET && settings_.displayOverride.empty() && monitorUsed_;
+        const bool ownMonitor = OwnsMonitor();
         // The windows on the virtual monitor stay where they are while it stays on: for the session that replaces this one
         // (most often this tablet again, its old link not yet timed out), or for a while for a tablet that reconnects by itself
         // after losing the link. Never in only-screen mode for a lost link: the PC's own screens must come back at once.
@@ -647,32 +697,41 @@ namespace pd
         keepMonitor_ = ownMonitor && settings_.monitorOnlyWhileConnected && why == SessionEnd::Lost && !onlyScreen_ &&
                        (hello_.flags & HelloReconnects) != 0 && settings_.reconnectGraceSeconds > 0;
         const bool monitorStaysOn = nextSessionFollows || keepMonitor_;
-        // How the user set the virtual monitor up (they may have moved or re-sized it in Windows' display settings during the
-        // session), for the next connection. Read before the monitor leaves the desktop below.
-        VirtualDisplay current;
-        VirtualPlacement now;
-        bool havePlacement = ownMonitor && FindVirtualDisplay(L"", current) && CurrentPlacement(current.gdiName, now);
-        if (havePlacement)
-            gdiName_ = current.gdiName;
-        if (onlyScreen_)
-        {
-            // As the only screen it sits at (0,0), which is not a place the user chose: keep the one it was attached at.
-            havePlacement = havePlacement && havePlacement_;
-            now.x = placement_.x;
-            now.y = placement_.y;
-            EndOnlyScreenMode(monitorStaysOn);
-        }
         if (ownMonitor)
-        {
-            if (havePlacement)
-                SaveVirtualPlacement(hello_.screenW, hello_.screenH, now);
-            if (settings_.monitorOnlyWhileConnected && !monitorStaysOn)
-                SwitchVirtualMonitorOff(gdiName_);
-        }
+            SaveMonitorPlacement();
+        if (onlyScreen_)
+            EndOnlyScreenMode(monitorStaysOn);
+        if (ownMonitor && settings_.monitorOnlyWhileConnected && !monitorStaysOn)
+            SwitchVirtualMonitorOff(gdiName_);
         if (keepMonitor_)
             LOGI("session: ended (%s): keeping the virtual monitor for %d s for the tablet to reconnect", SessionEndName(why), settings_.reconnectGraceSeconds);
         else
             LOGI("session: ended (%s)", SessionEndName(why));
+    }
+
+    bool Session::OwnsMonitor() const
+    {
+        return conn_.s != INVALID_SOCKET && settings_.displayOverride.empty() && monitorUsed_;
+    }
+
+    // How the user set the virtual monitor up (they may have moved or re-sized it in Windows' display settings during the session),
+    // for the next time it is attached. Only while it is still on the desktop.
+    void Session::SaveMonitorPlacement()
+    {
+        VirtualDisplay current;
+        VirtualPlacement now;
+        if (!FindVirtualDisplay(L"", current) || !CurrentPlacement(current.gdiName, now))
+            return;
+        gdiName_ = current.gdiName;
+        if (onlyScreen_)
+        {
+            if (!havePlacement_)
+                return;
+            // As the only screen it sits at (0,0), which is not a place the user chose: keep the one it was attached at.
+            now.x = placement_.x;
+            now.y = placement_.y;
+        }
+        SaveVirtualPlacement(hello_.screenW, hello_.screenH, now);
     }
 
     void Session::EndOnlyScreenMode(bool monitorStaysOn)
@@ -754,7 +813,9 @@ namespace pd
         GpuSituation now;
         now.gaming = GamingMode();
         now.onBattery = OnBattery();
-        const EncodeGpuChoice choice = ChooseEncodeGpu(gpus, settings_.gpu, now);
+        EncodeGpuChoice choice = ChooseEncodeGpu(gpus, movedToGpu_.empty() ? settings_.gpu : movedToGpu_, now);
+        if (!movedToGpu_.empty())
+            choice.why = L"Windows did not let us capture on the other one";
         const EncodeGpu &gpu = choice.gpu;
         LOGI("session: encoding on %ls (%ls): %ls", gpu.name.c_str(), EncoderName(gpu.vendorId), choice.why);
         chosenGpu_ = gpu.name;

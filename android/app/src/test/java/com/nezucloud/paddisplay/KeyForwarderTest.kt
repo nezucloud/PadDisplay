@@ -65,6 +65,15 @@ class KeyForwarderTest {
     }
 
     @Test
+    fun `only presses that reach the PC are counted`() {
+        keys.forward(down(30))
+        keys.forward(up(30))
+        typingPassword = true
+        keys.forward(down(30))
+        assertEquals(1, keys.pressesSent)
+    }
+
+    @Test
     fun `while the password box is open keys stay on the tablet`() {
         typingPassword = true
         assertFalse(keys.forward(down(30)))

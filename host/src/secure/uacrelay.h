@@ -44,7 +44,8 @@ namespace pd
     //                                host's shared texture so the tablet can SEE the locked screen (piece 3);
     //                                CaptureLuid carries the host encode GPU's adapter, StartCapture the size.
     //   StopCapture               - stop that capture (unlocked, or the session ended).
-    //   LiftCurtain - click the locked PC's clock away, so that the password that follows has a field to go to
+    //   LiftCurtain - wake the locked PC if its screen is off and click its clock away, so that the password that follows has a
+    //                 field to go to
     enum class UacCmd : uint32_t
     {
         Click = 1,

@@ -149,6 +149,14 @@ namespace pd
     {
         std::lock_guard lock(mutex_);
         rect_ = r;
+        paused_ = false;
+    }
+
+    void InputInjector::Pause()
+    {
+        std::lock_guard lock(mutex_);
+        LiftAll();
+        paused_ = true;
     }
 
     void InputInjector::SetUacForward(std::function<void(const UacForwardEvent &)> forward)
@@ -223,6 +231,8 @@ namespace pd
         if (n < 1 + count * kTouchRecordBytes)
             return;
         std::lock_guard lock(mutex_);
+        if (paused_)
+            return;
 
         TouchFrame frame;
         for (size_t i = 0; i < count && !frame.Full(); ++i)
@@ -383,6 +393,8 @@ namespace pd
         if (n < kPenMessageBytes)
             return;
         std::lock_guard lock(mutex_);
+        if (paused_)
+            return;
         uint8_t kind = p[0], buttons = p[1];
         auto &pi = pen_.penInfo;
         pi.pointerInfo.ptPixelLocation = ToVirtualScreen(Map(rd16(p + 2), rd16(p + 4)));
@@ -464,6 +476,8 @@ namespace pd
         if (n < kMouseMessageBytes)
             return;
         std::lock_guard lock(mutex_);
+        if (paused_)
+            return;
         POINT pt = Map(rd16(p + 1), rd16(p + 3));
         int16_t wheelV = int16_t(rd16(p + 5)), wheelH = int16_t(rd16(p + 7));
         int button = 0;
@@ -499,6 +513,8 @@ namespace pd
         if (n < kMouseMessageBytes)
             return;
         std::lock_guard lock(mutex_);
+        if (paused_)
+            return;
         int16_t dx = int16_t(rd16(p + 1)), dy = int16_t(rd16(p + 3));
         int16_t wheelV = int16_t(rd16(p + 5)), wheelH = int16_t(rd16(p + 7));
         int button = 0;
@@ -551,6 +567,8 @@ namespace pd
         if (code >= keysDown_.size() || (code & 0xFF) == 0 || (code & 0xFF) >= 0x80)
             return; // not a make code
         std::lock_guard lock(mutex_);
+        if (paused_)
+            return;
         const bool down = (p[0] & KeyDown) != 0;
         SendKey(code, down);
         if (!uacForward_)
@@ -579,6 +597,11 @@ namespace pd
     void InputInjector::ReleaseAll()
     {
         std::lock_guard lock(mutex_);
+        LiftAll();
+    }
+
+    void InputInjector::LiftAll()
+    {
         std::array<POINTER_TYPE_INFO, kMaxContacts> frame{};
         UINT32 used = 0;
         for (auto &c : contacts_)

@@ -160,6 +160,13 @@ namespace pd
         return true;
     }
 
+    bool IsMainDisplay(const std::wstring &gdiName)
+    {
+        MONITORINFOEXW mainDisplay{};
+        mainDisplay.cbSize = sizeof(mainDisplay);
+        return GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mainDisplay) && _wcsicmp(mainDisplay.szDevice, gdiName.c_str()) == 0;
+    }
+
     static std::wstring PlacementPath() { return AppDataDir() + L"\\virtual-monitor.txt"; }
 
     void SaveVirtualPlacement(int tabletW, int tabletH, const VirtualPlacement &p)

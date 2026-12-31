@@ -7,6 +7,7 @@
 #include "capture/capture.h"
 #include "capture/lockcapture.h"
 #include "capture/early_changes.h"
+#include "capture/wgc_failures.h"
 #include "display/display.h"
 #include "encoder/encode_failures.h"
 #include "encoder/encoder.h"
@@ -34,6 +35,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -100,6 +102,7 @@ namespace pd
 
         bool PrepareDisplay(); // false = the session cannot go on; the tablet has been told
         void ChooseStreamFormat();
+        bool ArrangeScreens();
         bool BringUpMonitor(VirtualDisplay &vd, bool &switchedOn);
         bool AddTabletModeToDriver(const DisplayMode &want, VirtualDisplay &vd);
         bool AttachMonitor(const DisplayMode &want, DisplayMode &active);
@@ -111,12 +114,18 @@ namespace pd
         void EndLayoutThread();
         void PrepareWifi();
         void TagStreamForWifi();
+        bool NeedsOtherGpu() const;
+        bool MoveToOtherGpu();
+        void TakeMonitorOff();
+        void ForgetCaptureTroubles();
         void Serve(); // streams and injects input until the session ends
         void StartInputThreads();
         void StartPointerFeed();
         bool WaitOutSecureDesktop(Told &told);
         bool StreamLockScreen(Told reason, bool &streamed);
-        void Teardown(); // always last: the threads end, the PC's screens and the virtual monitor are put back
+        void Teardown();          // always last: the threads end, the PC's screens and the virtual monitor are put back
+        bool OwnsMonitor() const; // the virtual monitor is ours to switch off, and its place ours to remember
+        void SaveMonitorPlacement();
         void EndOnlyScreenMode(bool monitorStaysOn);
         void EndAs(SessionEnd why); // the first reason given is kept
         void SendGoodbye(SessionEnd why);
@@ -124,6 +133,8 @@ namespace pd
         void ChooseMonitorGpu(); // before the virtual monitor is switched on: which GPU renders it, and so encodes it
         int SetupPipeline();     // 1 ready, 0 retry later, -1 fatal
         bool ChooseCaptureAdapter(CaptureTarget &t);
+        HRESULT StartWgc();
+        void NoteCaptureStart(HRESULT hr, bool wgc);
         bool EnsureDevice(const CaptureTarget &t, bool wgc);
         bool StartEncoder(UINT vendorId);
         bool DeviceLost() const; // the GPU was reset or its driver replaced: the device and all made on it are gone
@@ -154,7 +165,12 @@ namespace pd
         void SendNotice(const char *text); // shown on the tablet and as a tray warning; the session goes on
         bool NeedsPassword() const;        // Windows waits for its password, and what the tablet's password box sends reaches it
         void EndLockCapture();
-        void SendLockState(bool locked); // tell a v5+ tablet to show or hide its password box; sent only on change
+        void LockLoop(); // tells the tablet what a locked PC shows
+        void EndLockThread();
+        LockScreen ShownLockScreen();
+        void ShareMonitorName();
+        bool TabletIsMainScreen();
+        void SendLockState(LockScreen shown); // only a change, and only to a tablet with a password box
         uint64_t MostFramesInFlight() const;
         bool WaitForAcks(uint64_t now);    // false = there is room for another frame at once
         void AdaptBitrate(uint64_t now);   // once a second
@@ -251,8 +267,12 @@ namespace pd
         std::atomic<bool> layoutChanged_{false}; // it moved one: the capture target must be re-read
 
         std::wstring gdiName_;
-        std::wstring chosenGpu_;          // session thread only: the GPU the virtual monitor was asked to be rendered on (empty: not chosen)
-        std::wstring fallbackGpu_;        // session thread only: another GPU to try if the monitor does not come up on the chosen one
+        std::wstring chosenGpu_;      // session thread only: the GPU the virtual monitor was asked to be rendered on (empty: not chosen)
+        std::wstring fallbackGpu_;    // session thread only: another GPU to try if the monitor does not come up on the chosen one
+        std::wstring duplicationGpu_; // session thread only: Desktop Duplication would work if the monitor were on this GPU (empty: no other)
+        std::wstring movedToGpu_;     // session thread only: that GPU, once the monitor was moved there because capture kept failing
+        WgcFailures wgcFailures_;
+        HRESULT captureError_ = S_OK;     // session thread only: how capture failed to start last, already in the log
         bool wgcOnly_ = false;            // session thread only: Desktop Duplication did not work here, capture with Windows.Graphics.Capture
         int captureLostInRow_ = 0;        // session thread only: captures lost one right after the other (throttles the retries)
         int captureLostNoFrame_ = 0;      // session thread only: captures lost since the last frame that arrived
@@ -267,7 +287,7 @@ namespace pd
         std::unique_ptr<GpuPriority> gpuPriority_; // there whenever encoder_ is
         std::unique_ptr<InputInjector> input_;
         bool uacClickable_ = false;                // only-screen + elevated + opted in: the tablet may click UAC prompts
-        bool lockControl_ = false;                 // elevated + opted in: the tablet may see and type into the locked sign-in screen
+        std::atomic<bool> lockControl_{false};     // elevated + opted in: the tablet may see and type into the locked sign-in screen
         std::unique_ptr<UacClickClient> uacClick_; // the client side of the System-level secure-desktop helper (uacrelay.*)
         LockCaptureReceiver lockCap_;              // shared texture the helper writes the locked sign-in screen into (piece 3)
         std::vector<uint8_t> au_, msg_;            // reused encode/send buffers
@@ -293,8 +313,12 @@ namespace pd
         double copiedThisSecond_ = 0;
         uint64_t lastSecondUs_ = 0;
         uint64_t lastPingUs_ = 0;    // session thread only
-        bool secureDesktop_ = false; // Windows is showing a UAC prompt, which cannot be captured
-        int lockStateSent_ = -1;     // session thread only: last LockState sent to the tablet (-1 none, 0/1), to send only on change
+        bool secureDesktop_ = false; // Windows is showing the lock screen or a UAC prompt, which cannot be captured
+        std::thread lockThread_;
+        std::atomic<bool> signInScreenUp_{false};  // written by the lock thread: a locked PC shows its password field
+        std::optional<LockScreen> lockScreenSent_; // lock thread only
+        std::mutex shownMonitorMutex_;
+        std::wstring shownMonitor_; // gdiName_ for the lock thread
         uint32_t statusCount_ = 0;
     };
 

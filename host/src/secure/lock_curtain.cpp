@@ -9,8 +9,9 @@ namespace pd
     {
         constexpr unsigned kLookMs = 50;
         constexpr unsigned kClickAgainMs = 1000; // a click during the clock's own animation can get lost
-        constexpr unsigned kNoCurtainMs = 1000;  // the clock appears a moment after Windows reports the lock
-        constexpr unsigned kGiveUpMs = 3000;
+        constexpr unsigned kWakeAgainMs = 1000;
+        constexpr unsigned kNoCurtainMs = 3000; // a PC that wakes from standby needs about one second to show the clock
+        constexpr unsigned kGiveUpMs = 5000;
         constexpr unsigned kFieldReadyMs = 500; // the desktop switches before the password field has the focus
     } // namespace
 
@@ -19,13 +20,18 @@ namespace pd
         if (curtain.signInScreenUp())
             return true;
         bool clicked = false;
-        unsigned nextClickMs = 0;
+        unsigned nextClickMs = 0, nextWakeMs = 0;
         for (unsigned waitedMs = 0; waitedMs < (clicked ? kGiveUpMs : kNoCurtainMs); waitedMs += kLookMs)
         {
             if (waitedMs >= nextClickMs && curtain.click())
             {
                 clicked = true;
                 nextClickMs = waitedMs + kClickAgainMs;
+            }
+            else if (!clicked && waitedMs >= nextWakeMs)
+            {
+                curtain.wake();
+                nextWakeMs = waitedMs + kWakeAgainMs;
             }
             curtain.sleepMs(kLookMs);
             if (curtain.signInScreenUp())

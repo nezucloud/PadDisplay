@@ -180,6 +180,7 @@ namespace pd
         // Learn when this session is locked/unlocked (WM_WTSSESSION_CHANGE on the tray thread, never a hot
         // thread), so the session can tell the tablet "the PC is locked" instead of blaming a UAC prompt.
         WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        SetSessionLocked(AskWindowsIfLocked());
         icon_.cbSize = sizeof(icon_);
         icon_.hWnd = hwnd;
         icon_.uID = 1;

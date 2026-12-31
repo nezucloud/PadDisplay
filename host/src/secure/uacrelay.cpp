@@ -169,6 +169,24 @@ namespace pd
             return true;
         }
 
+        // What covers the middle of the screen instead of the clock, for the log.
+        std::wstring WindowInTheMiddle()
+        {
+            return WindowImage(GetAncestor(WindowFromPoint(POINT{GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2}), GA_ROOT));
+        }
+
+        // A locked PC that was left alone switches its screen off (Modern Standby), and then there is no clock to click. Input wakes
+        // it. The pointer goes one pixel and back: that presses nothing, whatever is under it.
+        void WakeScreen()
+        {
+            INPUT in[2] = {};
+            in[0].type = in[1].type = INPUT_MOUSE;
+            in[0].mi.dwFlags = in[1].mi.dwFlags = MOUSEEVENTF_MOVE;
+            in[0].mi.dx = 1;
+            in[1].mi.dx = -1;
+            SendInput(2, in, sizeof(INPUT));
+        }
+
         void InjectKey(WORD vk)
         {
             INPUT in[2] = {};
@@ -1081,9 +1099,9 @@ namespace pd
                 else if (f.cmd == uint32_t(UacCmd::LiftCurtain))
                 {
                     // The password waits in the pipe meanwhile.
-                    if (!LiftLockCurtain({AttachToInputDesktop, ClickLockScreen, [](unsigned ms)
+                    if (!LiftLockCurtain({AttachToInputDesktop, ClickLockScreen, WakeScreen, [](unsigned ms)
                                           { Sleep(ms); }}))
-                        LOGI("uac-inject: the sign-in screen did not come up");
+                        LOGI("uac-inject: the sign-in screen did not come up (in the middle of the screen: %ls)", WindowInTheMiddle().c_str());
                 }
                 else if (f.cmd == uint32_t(UacCmd::MouseMove))
                 {
