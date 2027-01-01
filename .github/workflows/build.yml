@@ -24,7 +24,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: PadDisplay-android
-          path: android/app/build/outputs/apk/release
+          path: android/app/build/outputs/apk/github/release
       - name: Build host and installer (VS 2022, CMake, Ninja, Inno Setup)
         shell: cmd
         run: host\installer\build-installer.cmd
@@ -62,11 +62,11 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon
+          ./gradlew testGithubDebugUnitTest testPlayDebugUnitTest --no-daemon
       - name: Build APK
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: PadDisplay-android
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/github/release/*.apk

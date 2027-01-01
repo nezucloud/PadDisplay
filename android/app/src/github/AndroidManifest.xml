@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only in the version from GitHub: Google Play updates its own version, and does not allow an app to update itself. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Installing PadDisplay's own updates, after the user taps Update; Android asks the user to allow it once, then each time
+         shows its own install screen. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <!-- Android's answers about an update this app handed it (ApkInstaller). -->
+        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

@@ -12,12 +12,16 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 
+fun appUpdates(activity: Activity, prefs: SharedPreferences, appVersion: String): AppUpdates? = UpdateScreens(activity, prefs, appVersion)
+
 /**
  * The connect screen's update alerts: a newer release is offered, Android's permission to install is asked for, the download
  * is shown, and so is any failure. UI thread only: the network waits in [Updater] and [ApkInstaller]. The connect screen
  * passes on its lifecycle; a session never runs any of it.
  */
-class UpdateScreens(private val activity: Activity, private val prefs: SharedPreferences, private val appVersion: String) {
+class UpdateScreens(private val activity: Activity, private val prefs: SharedPreferences, private val appVersion: String) : AppUpdates {
+
+    override val enabledKey get() = Updater.KEY_ENABLED
 
     private val debuggable get() = (activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     private val updater by lazy { Updater(prefs, appVersion, updateFeed()) }
@@ -28,27 +32,27 @@ class UpdateScreens(private val activity: Activity, private val prefs: SharedPre
         if (key == ApkInstaller.KEY_INSTALL_FAILURE) showInstallFailure()
     }
 
-    fun onCreate(intent: Intent) {
+    override fun onCreate(intent: Intent) {
         if (rememberDebugUpdateFeed(intent)) checkForUpdate(userAsked = false)
     }
 
-    fun onResume() {
+    override fun onResume() {
         prefs.registerOnSharedPreferenceChangeListener(installFailureListener)
         showInstallFailure()
         if (prefs.getBoolean(KEY_UPDATE_AFTER_PERMISSION, false)) resumeUpdateAfterPermission()
         else if (updater.isDue(System.currentTimeMillis())) checkForUpdate(userAsked = false)
     }
 
-    fun onPause() {
+    override fun onPause() {
         prefs.unregisterOnSharedPreferenceChangeListener(installFailureListener)
     }
 
-    fun onDestroy() {
+    override fun onDestroy() {
         apkInstaller?.cancel() // a download left behind is not installed later over another app
     }
 
-    /** The "Check for updates now" button: it always answers, and offers even a skipped version. */
-    fun checkNow() = checkForUpdate(userAsked = true)
+    /** It always answers, and offers even a skipped version. */
+    override fun checkNow() = checkForUpdate(userAsked = true)
 
     // The automatic check speaks only when there is something new.
     private fun checkForUpdate(userAsked: Boolean, onNewer: (Release) -> Unit = ::offerUpdate) {

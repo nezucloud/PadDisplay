@@ -74,7 +74,7 @@ USB = adb reverse tcp:27183 (automatic) · Wi-Fi = UDP discovery on 27184, encry
   - With it off, a finger on Windows' classic On-Screen Keyboard (osk.exe) presses the mouse button, because that keyboard types on a mouse press but only on a touch release: keys come as the finger touches. The mouse pointer moves to the key.
 - **Keyboard, mouse and game controllers:** connect them to the tablet (Bluetooth or USB) and they work on the PC. Turn this off with *Send keyboard, mouse and game controllers to the PC*.
   - **Keyboard:** the PC's keyboard layout applies, not the tablet's.
-  - **System shortcuts (Alt+Tab, the Windows key, Ctrl+Esc, Alt+F4 and so on):** Android normally takes these for itself. To send them to the PC instead, switch on the **PadDisplay keyboard shortcuts** service once in Android's accessibility settings (the tablet app has a button for it, under *Input*). While PadDisplay is open and connected, every key goes to the PC and none of them acts on the tablet; leave PadDisplay (or pull down the notification shade) and Android has its keys back. Turn it off with *Send the keyboard's system shortcuts too*. The service reads no screen content and is only asked for keys during a session. On Android 13 and later, a sideloaded app may first need *Allow restricted settings* in its App info page.
+  - **System shortcuts (Alt+Tab, the Windows key, Ctrl+Esc, Alt+F4 and so on):** Android normally takes these for itself. To send them to the PC instead, switch on the **PadDisplay keyboard shortcuts** service once in Android's accessibility settings (the tablet app has a button for it, under *Input*, and first explains what the service sees and asks you to agree). While PadDisplay is open and connected, every key goes to the PC and none of them acts on the tablet; leave PadDisplay (or pull down the notification shade) and Android has its keys back. Turn it off with *Send the keyboard's system shortcuts too*. The service reads no screen content and is only asked for keys during a session. On Android 13 and later, a sideloaded app may first need *Allow restricted settings* in its App info page.
   - **Mouse:** the PC pointer follows the mouse over the picture. For games, turn on *Capture the mouse for games*, or press **Ctrl+Alt+Shift+M** while connected: the mouse then sends its raw movement, and the pointer can leave the tablet's screen.
   - **Game controllers:** up to four, each shown to Windows as an Xbox 360 controller. They need ViGEmBus on the PC:
     - If it's missing, the tablet and the PC's tray tell you as soon as a controller is used. **Tray → Install game controller driver (admin)** installs the copy that ships with PadDisplay (one administrator prompt); the same step is part of **Finish PadDisplay setup**.
@@ -129,14 +129,17 @@ USB = adb reverse tcp:27183 (automatic) · Wi-Fi = UDP discovery on 27184, encry
   - Clone with `git clone --recurse-submodules` (or run `git submodule update --init` afterwards): the microphone driver is its own repository, [acxmic](https://github.com/NezucloudResearch/acxmic), included as `host/third_party/padmic`. The host build only needs its header, not the Windows Driver Kit. Building the driver itself is described in the acxmic repository.
   - The output is `host\build\PadDisplay.exe`, plus a ready-to-copy package in `host\dist\PadDisplay\`.
   - `host\installer\build-installer.cmd` does the same and then builds `host\dist\PadDisplay-Setup-<version>.exe`. It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`).
-- **Android:** run `cd android` then `gradlew assembleRelease`.
-  - Needs JDK 17 and the Android SDK (platform 35, build-tools 35.0.0, NDK 27.2.12479018, CMake 3.22.1), with `sdk.dir` set in `android/local.properties`.
-  - Release builds are signed with the debug key, for sideloading. Use your own keystore for store releases, and never commit it.
+- **Android:** run `cd android` then `gradlew assembleGithubRelease`. The APK is in `android/app/build/outputs/apk/github/release`.
+  - The same code also builds a version for Google Play (`assemblePlayRelease`), without the app's own updates: Play does not allow those.
+  - Needs JDK 17 and the Android SDK (platform 36, build-tools 35.0.0, NDK 27.2.12479018, CMake 3.22.1), with `sdk.dir` set in `android/local.properties`.
+  - The GitHub version is signed with the debug key, for sideloading.
+  - For Google Play, `bundlePlayRelease` makes `android/app/build/outputs/bundle/playRelease/app-play-release.aab`. It is signed with your upload key if `android/keystore.properties` names it (`storeFile`, `storePassword`, `keyAlias`), and is unsigned otherwise. Never commit that file or the key.
 - **CI:** `.github/workflows/build.yml` builds both on every push.
 
 Code layout:
 - `host/src` is the Windows tray app.
 - `android/app/src/main/java/com/nezucloud/paddisplay` is the tablet app, and `android/app/src/main/cpp` its native part (*Instant display*).
+- `android/app/src/github` and `android/app/src/play` are what differs between the two versions of the tablet app.
 - `docs/PROTOCOL.md` is the wire protocol.
 
 ## Tuning (`%LOCALAPPDATA%\PadDisplay\settings.ini`)
@@ -205,6 +208,9 @@ Diagnostics:
   - The PC and tablet audio clocks drift slightly apart. That is corrected by playing up to 1–2% faster or slower, which you can't hear, instead of dropping audio.
   - Audio is only dropped if the tablet falls more than 200 ms behind, for example when its audio system stalls.
   - If PadDisplay crashes while "mute PC" is on, unmute the PC by hand.
+
+## Privacy
+PadDisplay has no accounts, ads or analytics, and sends nothing to its developer. The details are in the [privacy policy](PRIVACY.md).
 
 ## License
 [MIT](LICENSE) © 2026 Nezucloud. Bundled third-party components keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
