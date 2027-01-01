@@ -165,7 +165,7 @@ class DisplayActivity : Activity(), Connection.Listener, SurfaceHolder.Callback 
         )
 
         deviceInput = prefs.getBoolean("deviceInput", true)
-        grabShortcuts = prefs.getBoolean("grabShortcuts", true)
+        grabShortcuts = prefs.getBoolean("grabShortcuts", true) && ShortcutConsent.isGiven(prefs)
         mouseCapture = deviceInput && prefs.getBoolean("mouseCapture", false)
         input.deviceInput = deviceInput
         gamepads = Gamepads(this) { msg -> connection?.send(msg) }

@@ -15,7 +15,7 @@ if exist "%DIST%" rmdir /s /q "%DIST%"
 mkdir "%DIST%" || exit /b 1
 copy /y build\PadDisplay.exe "%DIST%\" >nul || exit /b 1
 xcopy /e /i /q /y build\driver "%DIST%\driver" >nul || exit /b 1
-set APK=%~dp0..\android\app\build\outputs\apk\release\app-release.apk
+set APK=%~dp0..\android\app\build\outputs\apk\github\release\app-github-release.apk
 if exist "%APK%" copy /y "%APK%" "%DIST%\PadDisplay.apk" >nul
 for %%f in (LICENSE THIRD_PARTY_NOTICES.md README.md SECURITY.md) do copy /y "%~dp0..\%%f" "%DIST%\" >nul
 echo Package %DIST%

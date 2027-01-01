@@ -5,9 +5,11 @@ package com.nezucloud.paddisplay
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -33,7 +35,8 @@ class MainActivity : Activity() {
     private val ui by lazy { Ui(this) }
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
-    private val updates by lazy { UpdateScreens(this, prefs, appVersion) }
+    private val shortcutConsent by lazy { ShortcutConsent(this, prefs) }
+    private val updates by lazy { appUpdates(this, prefs, appVersion) } // null: Google Play updates this version
     private var pendingHost: String? = null
     private var pendingPort = Protocol.TCP_PORT
     private var pendingPin = 0
@@ -52,15 +55,17 @@ class MainActivity : Activity() {
         col.addView(audioCard(), spaced(bottom = ui.dp(14)))
         col.addView(mediaCard(), spaced(bottom = ui.dp(14)))
         col.addView(displayCard(), spaced(bottom = ui.dp(14)))
-        col.addView(updatesCard(), spaced(bottom = ui.dp(6)))
+        updates?.let { col.addView(updatesCard(it), spaced(bottom = ui.dp(6))) }
+        col.addView(ui.tonalButton("Privacy policy") { openPrivacyPolicy() }, spaced(top = ui.dp(8)))
 
         setContentView(ScrollView(this).apply {
             isFillViewport = true
+            fitsSystemWindows = true // Android 15 and later draw the page behind the clock, the gesture bar and the keyboard
             addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
         })
         discovery = Discovery(this) { showHosts(it) }
         showHosts(emptyList())
-        updates.onCreate(intent)
+        updates?.onCreate(intent)
     }
 
     private fun addHeader(col: LinearLayout) {
@@ -122,7 +127,7 @@ class MainActivity : Activity() {
             setPadding(0, ui.dp(10), 0, ui.dp(12))
             addView(shortcutState)
             addView(ui.tonalButton("Open accessibility settings") {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (ShortcutConsent.isGiven(prefs)) openAccessibilitySettings() else askForShortcutConsent()
             }, spaced(top = ui.dp(8)))
         })
         ui.addRow(input, toggle("Capture the mouse for games",
@@ -189,11 +194,11 @@ class MainActivity : Activity() {
         return display
     }
 
-    private fun updatesCard(): LinearLayout {
+    private fun updatesCard(updates: AppUpdates): LinearLayout {
         val card = ui.card("Updates")
         ui.addRow(card, toggle("Check for updates",
             "When PadDisplay opens, at most once a day, it asks GitHub whether a newer version is out. GitHub sees this tablet's IP address and the PadDisplay version, nothing else.",
-            Updater.KEY_ENABLED, true))
+            updates.enabledKey, true))
         ui.addRow(card, LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, ui.dp(10), 0, ui.dp(12))
@@ -226,20 +231,47 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         discovery.start()
+        showShortcutState()
+        // Switched on in Android's settings without ever seeing what it does: explained once, not at every start.
+        if (ShortcutService.isEnabled(this) && !shortcutConsent.isAnswered) askForShortcutConsent()
+        updates?.onResume()
+    }
+
+    // Google Play asks for the policy in the app too, not only on the store page.
+    private fun openPrivacyPolicy() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No browser on this tablet: $PRIVACY_POLICY_URL", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openAccessibilitySettings() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+
+    private fun askForShortcutConsent() = shortcutConsent.ask { agreed ->
+        showShortcutState()
+        if (agreed && !ShortcutService.isEnabled(this)) openAccessibilitySettings()
+    }
+
+    private fun showShortcutState() {
         val on = ShortcutService.isEnabled(this)
-        shortcutState.text = if (on) "Keyboard service is on" else "Keyboard service is off: system shortcuts stay with the tablet"
-        shortcutState.setTextColor(ui.color(if (on) R.color.pd_ok else R.color.pd_text2))
-        updates.onResume()
+        val used = on && ShortcutConsent.isGiven(prefs)
+        shortcutState.text = when {
+            used -> "Keyboard service is on"
+            on -> "Keyboard service is on, but not used until you agree to it"
+            else -> "Keyboard service is off: system shortcuts stay with the tablet"
+        }
+        shortcutState.setTextColor(ui.color(if (used) R.color.pd_ok else R.color.pd_text2))
     }
 
     override fun onPause() {
         discovery.stop()
-        updates.onPause()
+        updates?.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
-        updates.onDestroy()
+        updates?.onDestroy()
         super.onDestroy()
     }
 
@@ -348,6 +380,7 @@ class MainActivity : Activity() {
         })
 
     private companion object {
+        const val PRIVACY_POLICY_URL = "https://github.com/nezucloud/PadDisplay/blob/main/PRIVACY.md"
         const val NOTIFICATIONS_REQUEST = 200 // the switches' requests count up from 100
     }
 
